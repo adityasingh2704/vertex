@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" width="100" height="100">
+  <!-- Outer Light Ring -->
+  <circle cx="50" cy="50" r="47" stroke="#9DB2FF" stroke-width="2.5" fill="none" />
+  <!-- Purple Circle Badge -->
+  <circle cx="50" cy="50" r="44.5" fill="#4B39EB" />
+  <!-- Left Wing (White) -->
+  <polygon points="31,26 45,33 50,71" fill="#FFFFFF" />
+  <!-- Right Wing (White) -->
+  <polygon points="69,26 55,33 50,71" fill="#FFFFFF" />
+</svg>
