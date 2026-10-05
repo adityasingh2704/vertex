@@ -1,0 +1,39 @@
+{
+  "name": "vertex",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vertex - Enterprise AI-Proctored Examination Platform",
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "docker:reset": "docker-compose down -v && docker-compose up -d"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^10.4.0",
+    "prisma": "^6.2.0",
+    "turbo": "^2.5.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "packageManager": "npm@10.0.0",
+  "dependencies": {
+    "@nestjs/platform-socket.io": "^10.4.0",
+    "@nestjs/websockets": "^10.4.0",
+    "bcryptjs": "^3.0.3",
+    "mongodb": "^7.5.0",
+    "socket.io": "^4.7.5"
+  }
+}
