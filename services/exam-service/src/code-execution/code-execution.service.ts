@@ -482,12 +482,18 @@ export class CodeExecutionService {
       } catch { }
 
       const errOutput = realError?.stderr?.toString?.() || realError?.message || 'Compilation or execution failed';
+      const isMissingCompiler =
+        /is not recognized as an internal or external command|ENOENT|not found/i.test(errOutput);
+      const formattedOutput = isMissingCompiler
+        ? `Local compiler not found (${errOutput.trim()}).\n\nJudge0 (${process.env.JUDGE0_API_URL || 'http://localhost:2359'}) is not running. Start Docker Desktop and run:\n  docker compose up -d judge0-server judge0-worker judge0-db judge0-redis\nor install the compiler locally (Java, Python, and Node.js are currently available locally).`
+        : errOutput;
+
       return {
         token: 'local-token',
         status: { id: compileCommand ? 6 : 12, description: compileCommand ? 'Compilation Error' : 'Runtime Error' },
         stdout: null,
-        stderr: compileCommand ? null : errOutput,
-        compile_output: compileCommand ? errOutput : null,
+        stderr: compileCommand ? null : formattedOutput,
+        compile_output: compileCommand ? formattedOutput : null,
         message: compileCommand ? 'Compilation Error' : 'Runtime Error',
         time: '0.01',
         memory: 1024,
