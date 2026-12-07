@@ -81,12 +81,16 @@ export default function ExamsPage() {
     ? (detailedExam.sections || []).flatMap((s: any) => (s.questions || []).map((q: any) => q.questionId))
     : [];
 
+  const liveVideoRef = useRef<HTMLVideoElement | null>(null);
+
   // AI Proctoring integration hook
   const { trustScore, warningMessage, clearWarning, sendProgressUpdate } = useProctoring({
     assignmentId,
     examId: detailedExam?.id || '',
     enableProctoring: !!detailedExam?.enableProctoring && isAttempting,
     candidateName: user ? `${user.firstName} ${user.lastName || ''}`.trim() : 'Candidate',
+    initialTrustScore: activeAssignment?.trustScore,
+    videoRef: liveVideoRef,
     onTerminate: (reason) => {
       setIsAttempting(false);
       setAttemptFinished(true);
@@ -102,33 +106,6 @@ export default function ExamsPage() {
       sendProgressUpdate(answeredCount, activeQuestionsList.length);
     }
   }, [attemptAnswers, isAttempting, activeQuestionsList.length, sendProgressUpdate]);
-
-  const liveVideoRef = useRef<HTMLVideoElement | null>(null);
-  useEffect(() => {
-    if (!isAttempting || !detailedExam?.enableProctoring) return;
-    let stream: MediaStream | null = null;
-    let cancelled = false;
-    navigator.mediaDevices
-      ?.getUserMedia({ video: true })
-      .then((s) => {
-        if (cancelled) {
-          s.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        stream = s;
-        if (liveVideoRef.current) {
-          liveVideoRef.current.srcObject = s;
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      if (stream) {
-        stream.getTracks().forEach((t) => t.stop());
-      }
-    };
-  }, [isAttempting, detailedExam?.enableProctoring]);
 
   const tabs = isCandidate 
     ? ['All', 'Scheduled', 'In Progress', 'Completed'] 

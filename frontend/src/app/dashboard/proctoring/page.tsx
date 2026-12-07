@@ -29,6 +29,7 @@ interface CandidateSession {
   terminationReason?: string;
   terminationNote?: string;
   examObj?: any;
+  isConnected?: boolean;
 }
 
 interface IncidentItem {
@@ -49,52 +50,6 @@ interface DecisionLogItem {
   rationale: string;
   reviewerIdentity: string;
   timestamp: string;
-}
-
-function getCandidateFallbackVideo(name: string, status?: string, trustScore?: number) {
-  const isWarned = status === 'WARNED';
-  const isFlagged = status === 'FLAGGED';
-  const boxColor = isFlagged ? '#ef4444' : isWarned ? '#f59e0b' : '#10b981';
-  const score = trustScore ?? 100;
-  const initial = (name || 'C')[0]?.toUpperCase() || 'C';
-
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" width="320" height="240">
-    <defs>
-      <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#0b1120"/>
-        <stop offset="100%" stop-color="#020617"/>
-      </linearGradient>
-      <linearGradient id="g2" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#475569"/>
-        <stop offset="100%" stop-color="#1e293b"/>
-      </linearGradient>
-    </defs>
-    <rect width="320" height="240" fill="url(#g1)"/>
-    <g opacity="0.08" stroke="#ffffff" stroke-width="0.5">
-      <line x1="0" y1="60" x2="320" y2="60"/><line x1="0" y1="120" x2="320" y2="120"/><line x1="0" y1="180" x2="320" y2="180"/>
-      <line x1="80" y1="0" x2="80" y2="240"/><line x1="160" y1="0" x2="160" y2="240"/><line x1="240" y1="0" x2="240" y2="240"/>
-    </g>
-    <ellipse cx="160" cy="235" rx="85" ry="55" fill="url(#g2)"/>
-    <ellipse cx="160" cy="110" rx="42" ry="50" fill="#cbd5e1"/>
-    <circle cx="160" cy="85" r="14" fill="#0f172a" opacity="0.6"/>
-    <text x="160" y="90" font-family="sans-serif" font-size="12" font-weight="bold" fill="#ffffff" text-anchor="middle">${initial}</text>
-    <circle cx="145" cy="108" r="4" fill="#1e293b"/>
-    <circle cx="175" cy="108" r="4" fill="#1e293b"/>
-    <path d="M 148 128 Q 160 134 172 128" stroke="#1e293b" stroke-width="2" fill="none"/>
-    <rect x="105" y="48" width="110" height="125" rx="4" stroke="${boxColor}" stroke-width="1.5" fill="none" stroke-dasharray="6 3"/>
-    <rect x="105" y="32" width="110" height="16" rx="3" fill="${boxColor}"/>
-    <text x="160" y="43" font-family="monospace" font-size="8" font-weight="bold" fill="#ffffff" text-anchor="middle">AI_VERIFIED: 99.4%</text>
-    <rect x="10" y="10" width="85" height="18" rx="4" fill="#000000" opacity="0.75"/>
-    <circle cx="18" cy="19" r="4" fill="#ef4444"/>
-    <text x="27" y="22" font-family="monospace" font-size="9" font-weight="bold" fill="#ffffff">LIVE 30FPS</text>
-    <rect x="235" y="10" width="75" height="18" rx="4" fill="${boxColor}" opacity="0.9"/>
-    <text x="272" y="22" font-family="monospace" font-size="9" font-weight="bold" fill="#ffffff" text-anchor="middle">TRUST: ${score}%</text>
-    <rect x="0" y="208" width="320" height="32" fill="#000000" opacity="0.85"/>
-    <text x="12" y="224" font-family="sans-serif" font-size="11" font-weight="bold" fill="#ffffff">${name || 'Candidate'}</text>
-    <text x="12" y="235" font-family="sans-serif" font-size="8" fill="#94a3b8">Active Proctored Stream</text>
-  </svg>`;
-
-  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
 }
 
 export default function ProctoringDashboardPage() {
@@ -203,8 +158,8 @@ export default function ProctoringDashboardPage() {
       const mapped: CandidateSession[] = rawAssignments
         .map((a: any, idx: number) => {
           const candUser = userMap[a.candidateId] || Object.values(userMap).find((u: any) => u.id === a.candidateId || u._id === a.candidateId || u.email === a.candidateId);
-          const name = candUser ? `${candUser.firstName} ${candUser.lastName || ''}`.trim() : (a.candidateName && !a.candidateName.includes('[e_id]') ? a.candidateName : 'John Doe');
-          const email = candUser ? candUser.email : (a.candidateEmail || `candidate${idx + 1}@acme.edu`);
+          const name = candUser ? `${candUser.firstName} ${candUser.lastName || ''}`.trim() : (a.candidateName && !a.candidateName.includes('[e_id]') ? a.candidateName : `Candidate (${String(a.candidateId || '').slice(-6) || idx + 1})`);
+          const email = candUser ? candUser.email : (a.candidateEmail || '');
 
           const incidents: IncidentItem[] = (a.incidents || []).map((inc: any) => ({
             id: inc.id,
@@ -272,12 +227,15 @@ export default function ProctoringDashboardPage() {
             terminationNote: a.terminationNote,
             examObj: a.exam,
             rawStatus: a.status,
+            isConnected: false,
           };
         })
         .filter((s: any) => {
-          // Live Proctoring displays ONLY candidate sessions that are actively IN_PROGRESS.
-          // Once an exam is ended (SUBMITTED) or TERMINATED, it is removed from Live Proctoring.
-          const isOngoingSession = s.rawStatus === 'IN_PROGRESS' && !!s.startedAt && s.sessionStatus !== 'TERMINATED' && s.sessionStatus !== 'SUBMITTED';
+          // Live Proctoring displays ONLY candidate sessions that are actively IN_PROGRESS and recent (< 12h).
+          // Stale abandoned sessions from days/weeks ago or ended sessions are excluded.
+          const startedMs = s.startedAt ? new Date(s.startedAt).getTime() : 0;
+          const isRecent = startedMs > 0 && (Date.now() - startedMs) < 12 * 60 * 60 * 1000;
+          const isOngoingSession = s.rawStatus === 'IN_PROGRESS' && isRecent && s.sessionStatus !== 'TERMINATED' && s.sessionStatus !== 'SUBMITTED';
           return isOngoingSession;
         });
 
@@ -308,8 +266,39 @@ export default function ProctoringDashboardPage() {
       socket.emit('join-room', { assignmentId: 'proctor-console', role: 'proctor' });
     });
 
+    socket.on('active-candidates-sync', (payload: { activeAssignmentIds: string[] }) => {
+      const activeSet = new Set(payload?.activeAssignmentIds || []);
+      setSessions((prev) =>
+        prev.map((s) => ({
+          ...s,
+          isConnected: activeSet.has(s.id),
+          sessionStatus: activeSet.has(s.id) && s.sessionStatus === 'DISCONNECTED' ? 'ACTIVE' : s.sessionStatus,
+        }))
+      );
+    });
+
+    socket.on('candidate-status-changed', (payload: { assignmentId: string; sessionStatus: CandidateSession['sessionStatus']; isConnected: boolean }) => {
+      if (!payload?.assignmentId) return;
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === payload.assignmentId
+            ? {
+              ...s,
+              isConnected: payload.isConnected,
+              sessionStatus: s.sessionStatus === 'TERMINATED' || s.sessionStatus === 'SUBMITTED' ? s.sessionStatus : payload.sessionStatus,
+            }
+            : s
+        )
+      );
+      setInspectSession((prev) =>
+        prev && prev.id === payload.assignmentId
+          ? { ...prev, isConnected: payload.isConnected, sessionStatus: payload.sessionStatus }
+          : prev
+      );
+    });
+
     // Handle real-time candidate live video frame stream
-    socket.on('candidate-video-frame', (payload: { assignmentId: string; screenshot: string; candidateName?: string; examId?: string }) => {
+    socket.on('candidate-video-frame', (payload: { assignmentId: string; screenshot: string; candidateName?: string; candidateId?: string; examId?: string; examTitle?: string; trustScore?: number; startedAt?: string }) => {
       if (!payload?.assignmentId || !payload?.screenshot) return;
       const matchesSession = (s: CandidateSession) =>
         s.id === payload.assignmentId ||
@@ -320,13 +309,14 @@ export default function ProctoringDashboardPage() {
         if (!exists) {
           const newSession: CandidateSession = {
             id: payload.assignmentId,
-            candidateId: (payload as any).candidateId || 'candidate_id',
-            name: payload.candidateName && !payload.candidateName.includes('[e_id]') ? payload.candidateName : 'John Doe',
-            email: (payload as any).candidateEmail || 'candidate@acme.edu',
-            examId: payload.examId || 'exam_id',
-            examTitle: (payload as any).examTitle || 'Proctored Exam',
+            candidateId: payload.candidateId || '',
+            name: payload.candidateName && !payload.candidateName.includes('[e_id]') ? payload.candidateName : 'Candidate',
+            email: (payload as any).candidateEmail || '',
+            examId: payload.examId || '',
+            examTitle: payload.examTitle || 'Proctored Exam',
             sessionStatus: 'ACTIVE',
-            trustScore: 100,
+            trustScore: typeof payload.trustScore === 'number' ? payload.trustScore : 100,
+            startedAt: payload.startedAt,
             activeTime: 'Just started',
             screenshot: payload.screenshot,
             questionsAnswered: 0,
@@ -334,12 +324,32 @@ export default function ProctoringDashboardPage() {
             incidents: [],
             decisionLogs: [],
             proctorWarnings: [],
+            isConnected: true,
           };
           return [...prev, newSession];
         }
-        return prev.map((s) => (matchesSession(s) ? { ...s, screenshot: payload.screenshot, sessionStatus: s.sessionStatus === 'DISCONNECTED' ? 'ACTIVE' : s.sessionStatus } : s));
+        return prev.map((s) =>
+          matchesSession(s)
+            ? {
+              ...s,
+              screenshot: payload.screenshot,
+              isConnected: true,
+              trustScore: typeof payload.trustScore === 'number' ? payload.trustScore : s.trustScore,
+              sessionStatus: s.sessionStatus === 'DISCONNECTED' ? 'ACTIVE' : s.sessionStatus,
+            }
+            : s
+        );
       });
-      setInspectSession((prev) => (prev && matchesSession(prev) ? { ...prev, screenshot: payload.screenshot } : prev));
+      setInspectSession((prev) =>
+        prev && matchesSession(prev)
+          ? {
+            ...prev,
+            screenshot: payload.screenshot,
+            isConnected: true,
+            trustScore: typeof payload.trustScore === 'number' ? payload.trustScore : prev.trustScore,
+          }
+          : prev
+      );
     });
 
     // Handle real-time candidate live screen stream
@@ -377,7 +387,7 @@ export default function ProctoringDashboardPage() {
     });
 
     // AI Proctor Alert is handled alongside incident-flagged to avoid duplicate toasts
-    socket.on('ai-proctor-alert', () => {});
+    socket.on('ai-proctor-alert', () => { });
 
     // Handle security incident flag alerts
     socket.on('incident-flagged', (payload: any) => {
@@ -827,10 +837,16 @@ export default function ProctoringDashboardPage() {
 
                   {/* Top Status Indicators (Req 4.7) */}
                   <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                    <span className="bg-red-600 text-white text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md flex items-center gap-1 shadow-md">
-                      <span className="w-1.5 h-1.5 bg-white rounded-full animate-ping" />
-                      Live Feed
-                    </span>
+                    {session.isConnected && session.screenshot ? (
+                      <span className="bg-red-600 text-white text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md flex items-center gap-1 shadow-md">
+                        <span className="w-1.5 h-1.5 bg-white rounded-full animate-ping" />
+                        Live Feed
+                      </span>
+                    ) : (
+                      <span className="bg-slate-700 text-slate-200 text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md flex items-center gap-1 shadow-md">
+                        Awaiting Stream
+                      </span>
+                    )}
 
                     {/* Session status pill indicator */}
                     <span
@@ -1015,10 +1031,16 @@ export default function ProctoringDashboardPage() {
                     </button>
                   </div>
 
-                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold uppercase tracking-wider flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping" />
-                    Stream Active (1080p)
-                  </span>
+                  {inspectSession.screenshot || inspectSession.screenScreenshot ? (
+                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold uppercase tracking-wider flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping" />
+                      Stream Active (Live)
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-text-muted font-bold uppercase tracking-wider flex items-center gap-1">
+                      Waiting for Stream
+                    </span>
+                  )}
                 </div>
 
                 {/* Video Player Display */}

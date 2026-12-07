@@ -9,6 +9,8 @@ interface ProctoringConfig {
   enableProctoring: boolean;
   onTerminate: (reason: string) => void;
   candidateName: string;
+  initialTrustScore?: number;
+  videoRef?: React.RefObject<HTMLVideoElement | null>;
 }
 
 export function useProctoring({
@@ -17,10 +19,18 @@ export function useProctoring({
   enableProctoring,
   onTerminate,
   candidateName,
+  initialTrustScore,
+  videoRef: externalVideoRef,
 }: ProctoringConfig) {
   const { addToast } = useToastStore();
-  const [trustScore, setTrustScore] = useState(100);
+  const [trustScore, setTrustScore] = useState(typeof initialTrustScore === 'number' ? initialTrustScore : 100);
   const [warningMessage, setWarningMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof initialTrustScore === 'number') {
+      setTrustScore(initialTrustScore);
+    }
+  }, [initialTrustScore]);
 
   const socketRef = useRef<Socket | null>(null);
   const keypressTimesRef = useRef<number[]>([]);
@@ -97,6 +107,11 @@ export function useProctoring({
       TAB_SWITCH: 5000,
       WINDOW_FOCUS_LOST: 5000,
       CAMERA_DISCONNECTED: 30000,
+      CAMERA_UNAVAILABLE: 30000,
+      CAMERA_COVERED: 20000,
+      FACE_ABSENCE: 15000,
+      MULTIPLE_FACES: 15000,
+      FULLSCREEN_EXIT: 10000,
     };
 
     const showLocalToast = (msg: string, variant: 'warning' | 'error' | 'info' | 'success') => {
@@ -182,6 +197,16 @@ export function useProctoring({
     };
 
     // Attach listeners
+    let wasFullscreen = !!document.fullscreenElement;
+    const handleFullscreenChange = () => {
+      const isNowFullscreen = !!document.fullscreenElement;
+      if (wasFullscreen && !isNowFullscreen) {
+        reportIncident('FULLSCREEN_EXIT', 'MEDIUM', 0.95);
+        showLocalToast('Exiting fullscreen is flagged during proctored assessments.', 'warning');
+      }
+      wasFullscreen = isNowFullscreen;
+    };
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('blur', handleWindowBlur);
     document.addEventListener('contextmenu', handleContextMenu);
@@ -189,6 +214,7 @@ export function useProctoring({
     document.addEventListener('cut', handleClipboardEvent);
     document.addEventListener('paste', handleClipboardEvent);
     document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
 
     // 5. DevTools open check
     const devtoolsInterval = setInterval(() => {
@@ -234,13 +260,19 @@ export function useProctoring({
         webcamStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         videoEl.srcObject = webcamStream;
         await videoEl.play().catch(() => { });
+        if (externalVideoRef?.current) {
+          externalVideoRef.current.srcObject = webcamStream;
+          externalVideoRef.current.play().catch(() => { });
+        }
         if (webcamStream.getVideoTracks()[0]) {
           webcamStream.getVideoTracks()[0].onended = () => {
             reportIncident('CAMERA_DISCONNECTED', 'HIGH', 1.0);
           };
         }
       } catch (err) {
-        console.warn('Webcam permission pending or hardware unavailable:', err);
+        console.warn('Webcam permission denied or hardware unavailable:', err);
+        reportIncident('CAMERA_UNAVAILABLE', 'HIGH', 1.0);
+        showLocalToast('Webcam access is required for proctoring.', 'error');
       } finally {
         startRealVideoStreaming();
       }
@@ -286,84 +318,73 @@ export function useProctoring({
     };
     startFeed();
 
+    let consecutiveNoFace = 0;
+    const faceDetector =
+      typeof window !== 'undefined' && 'FaceDetector' in window
+        ? new (window as any).FaceDetector({ fastMode: true, maxDetectedFaces: 4 })
+        : null;
+
     const startRealVideoStreaming = () => {
-      // Capture & transmit candidate webcam video frame every 2.5 seconds
-      frameInterval = setInterval(() => {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          if (videoEl.readyState >= 2) {
-            ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-          } else {
-            // High-fidelity fallback simulated stream with AI facial tracking overlay
-            ctx.fillStyle = '#0f172a';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            
-            // Subtle scanline pattern
-            ctx.fillStyle = '#1e293b';
-            for (let i = 0; i < canvas.height; i += 8) {
-              ctx.fillRect(0, i, canvas.width, 1);
+      // Capture & transmit real candidate webcam video frame every 2.5 seconds
+      frameInterval = setInterval(async () => {
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx || videoEl.readyState < 2 || videoEl.videoWidth === 0) {
+          return;
+        }
+
+        // Keep external preview element synced if it mounted after stream started
+        if (externalVideoRef?.current && webcamStream && externalVideoRef.current.srcObject !== webcamStream) {
+          externalVideoRef.current.srcObject = webcamStream;
+          externalVideoRef.current.play().catch(() => { });
+        }
+
+        ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
+        // Real frame brightness / occlusion check (detect covered or pitch-black camera)
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        let sum = 0;
+        let sumSq = 0;
+        let samples = 0;
+        for (let i = 0; i < imgData.length; i += 64) {
+          const lum = 0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2];
+          sum += lum;
+          sumSq += lum * lum;
+          samples++;
+        }
+        const meanLum = samples > 0 ? sum / samples : 0;
+        const variance = samples > 0 ? sumSq / samples - meanLum * meanLum : 0;
+        if (meanLum < 12 && variance < 15) {
+          reportIncident('CAMERA_COVERED', 'HIGH', 0.95);
+        }
+
+        // Real browser FaceDetector check when supported (Chromium)
+        if (faceDetector) {
+          try {
+            const faces = await faceDetector.detect(canvas);
+            if (faces.length === 0) {
+              consecutiveNoFace++;
+              if (consecutiveNoFace >= 2) {
+                reportIncident('FACE_ABSENCE', 'MEDIUM', 0.85);
+              }
+            } else {
+              consecutiveNoFace = 0;
+              if (faces.length > 1) {
+                reportIncident('MULTIPLE_FACES', 'HIGH', 0.92);
+              }
             }
+          } catch { }
+        }
 
-            // Face mesh silhouette
-            ctx.beginPath();
-            ctx.arc(canvas.width / 2, canvas.height / 2 - 15, 45, 0, Math.PI * 2);
-            ctx.fillStyle = '#334155';
-            ctx.fill();
+        const frameBase64 = canvas.toDataURL('image/jpeg', 0.6);
 
-            // Shoulders
-            ctx.beginPath();
-            ctx.ellipse(canvas.width / 2, canvas.height / 2 + 75, 80, 45, 0, 0, Math.PI * 2);
-            ctx.fillStyle = '#1e293b';
-            ctx.fill();
-
-            // AI Face detection bounding box
-            ctx.strokeStyle = '#10b981';
-            ctx.lineWidth = 1.5;
-            ctx.strokeRect(canvas.width / 2 - 50, canvas.height / 2 - 65, 100, 105);
-
-            // AI landmarks
-            ctx.fillStyle = '#10b981';
-            ctx.fillRect(canvas.width / 2 - 50, canvas.height / 2 - 65, 6, 6);
-            ctx.fillRect(canvas.width / 2 + 44, canvas.height / 2 - 65, 6, 6);
-            ctx.fillRect(canvas.width / 2 - 50, canvas.height / 2 + 34, 6, 6);
-            ctx.fillRect(canvas.width / 2 + 44, canvas.height / 2 + 34, 6, 6);
-
-            // Bounding box label
-            ctx.fillStyle = '#10b981';
-            ctx.font = 'bold 9px monospace';
-            ctx.fillText('FACE: 99.2%', canvas.width / 2 - 45, canvas.height / 2 - 52);
-
-            // Live REC indicator
-            ctx.fillStyle = '#ef4444';
-            ctx.beginPath();
-            ctx.arc(20, 20, 5, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = '#f8fafc';
-            ctx.font = 'bold 10px monospace';
-            ctx.fillText('REC • 1080p 30fps', 32, 24);
-
-            // Name and timestamp overlay
-            ctx.fillStyle = '#38bdf8';
-            ctx.font = 'bold 11px sans-serif';
-            ctx.fillText(candidateNameRef.current || 'Candidate', 15, canvas.height - 25);
-
-            ctx.fillStyle = '#94a3b8';
-            ctx.font = '10px monospace';
-            ctx.fillText(new Date().toLocaleTimeString(), 15, canvas.height - 10);
-          }
-
-          const frameBase64 = canvas.toDataURL('image/jpeg', 0.6);
-
-          // Emit live candidate webcam video frame to proctor dashboard
-          if (socketRef.current) {
-            socketRef.current.emit('candidate-video-frame', {
-              assignmentId: effectiveId,
-              candidateName: candidateNameRef.current,
-              examId: examIdRef.current,
-              screenshot: frameBase64,
-            });
-          }
+        // Emit live candidate webcam video frame to proctor dashboard
+        if (socketRef.current) {
+          socketRef.current.emit('candidate-video-frame', {
+            assignmentId: effectiveId,
+            candidateName: candidateNameRef.current,
+            examId: examIdRef.current,
+            screenshot: frameBase64,
+          });
         }
       }, 2500);
     };
@@ -411,6 +432,7 @@ export function useProctoring({
       document.removeEventListener('cut', handleClipboardEvent);
       document.removeEventListener('paste', handleClipboardEvent);
       document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
       clearInterval(devtoolsInterval);
       stopAllTracks();
       if (socketRef.current) {

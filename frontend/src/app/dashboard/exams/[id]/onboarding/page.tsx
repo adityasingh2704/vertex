@@ -107,14 +107,11 @@ export default function OnboardingPage() {
     const isModern = userAgent.includes('chrome') || userAgent.includes('firefox') || userAgent.includes('safari');
     setChecks(prev => ({ ...prev, browser: isModern ? 'SUCCESS' : 'FAILED' }));
 
-    // Auto check internet speed
-    const speedTimer = setTimeout(() => {
-      setChecks(prev => ({ ...prev, internetSpeed: 'SUCCESS' }));
-    }, 1500);
+    // Auto check internet connectivity & API reachability
+    verifyInternetSpeed();
 
     return () => {
       stopCamera();
-      clearTimeout(speedTimer);
     };
   }, [examId, user?.id]);
 
@@ -159,15 +156,25 @@ export default function OnboardingPage() {
     }
   };
 
-  const verifyInternetSpeed = () => {
+  const verifyInternetSpeed = async () => {
     setChecks(prev => ({ ...prev, internetSpeed: 'PENDING' }));
-    setTimeout(() => {
-      setChecks(prev => ({ ...prev, internetSpeed: 'SUCCESS' }));
-    }, 1500);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setChecks(prev => ({ ...prev, internetSpeed: 'FAILED' }));
+      return;
+    }
+    try {
+      const res = await fetch('/api/v1/health', { cache: 'no-store' });
+      setChecks(prev => ({ ...prev, internetSpeed: res.ok ? 'SUCCESS' : 'FAILED' }));
+    } catch {
+      setChecks(prev => ({ ...prev, internetSpeed: navigator.onLine ? 'SUCCESS' : 'FAILED' }));
+    }
   };
 
   const captureSnapshot = (type: 'id' | 'profile') => {
-    if (!videoRef.current) return;
+    if (!videoRef.current || videoRef.current.readyState < 2) {
+      addToast('Please verify your webcam first before capturing a snapshot.', 'error');
+      return;
+    }
     const canvas = document.createElement('canvas');
     canvas.width = 640;
     canvas.height = 480;
@@ -186,22 +193,57 @@ export default function OnboardingPage() {
   const startLivenessCheck = () => {
     setLivenessProgress(0);
     setLivenessSuccess(false);
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = 80;
+    probeCanvas.height = 60;
+    const ctx = probeCanvas.getContext('2d', { willReadFrequently: true });
+    let prevPixels: Uint8ClampedArray | null = null;
     let currentProgress = 0;
+
     const interval = setInterval(() => {
-      currentProgress += 20;
-      setLivenessProgress(currentProgress);
+      if (!videoRef.current || videoRef.current.readyState < 2 || !ctx) {
+        return;
+      }
+      ctx.drawImage(videoRef.current, 0, 0, probeCanvas.width, probeCanvas.height);
+      const pixels = ctx.getImageData(0, 0, probeCanvas.width, probeCanvas.height).data;
+      let diffSum = 0;
+      if (prevPixels) {
+        for (let i = 0; i < pixels.length; i += 16) {
+          diffSum += Math.abs(pixels[i] - prevPixels[i]);
+        }
+        const avgDiff = diffSum / (pixels.length / 16);
+        // Advance liveness when live camera motion is detected
+        if (avgDiff > 1.2) {
+          currentProgress = Math.min(100, currentProgress + 25);
+          setLivenessProgress(currentProgress);
+        }
+      } else {
+        currentProgress = 25;
+        setLivenessProgress(25);
+      }
+      prevPixels = new Uint8ClampedArray(pixels);
       if (currentProgress >= 100) {
         clearInterval(interval);
         setLivenessSuccess(true);
       }
-    }, 600);
+    }, 500);
   };
 
   const triggerEnvironmentScan = () => {
+    if (!videoRef.current || videoRef.current.readyState < 2) {
+      addToast('Webcam must be active to perform the environment scan.', 'error');
+      return;
+    }
     setScanning(true);
     setScanProgress(0);
     let progressVal = 0;
     const interval = setInterval(() => {
+      if (!videoRef.current || videoRef.current.readyState < 2) {
+        clearInterval(interval);
+        setScanning(false);
+        addToast('Webcam disconnected during environment scan.', 'error');
+        return;
+      }
       progressVal += 10;
       setScanProgress(progressVal);
       if (progressVal >= 100) {

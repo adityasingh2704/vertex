@@ -306,6 +306,43 @@ export class CodeExecutionService {
   }
 
   /**
+   * Resolve a compiler/runtime executable on Windows even when the running process
+   * inherited an older PATH (e.g. after winget install). Returns { exe, binDir }.
+   */
+  private resolveExecutable(name: string): { exe: string; binDir?: string } {
+    if (process.platform !== 'win32') {
+      return { exe: name };
+    }
+    const exeName = name.endsWith('.exe') ? name : `${name}.exe`;
+    const pathDirs = (process.env.PATH || '').split(';').filter(Boolean);
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const wingetPkgDir = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+    const extraDirs: string[] = [
+      'C:\\msys64\\ucrt64\\bin',
+      'C:\\msys64\\mingw64\\bin',
+      'C:\\mingw64\\bin',
+      'C:\\MinGW\\bin',
+      'C:\\ProgramData\\chocolatey\\bin',
+    ];
+    try {
+      if (fs.existsSync(wingetPkgDir)) {
+        for (const entry of fs.readdirSync(wingetPkgDir)) {
+          const candidate = path.join(wingetPkgDir, entry, 'mingw64', 'bin');
+          if (fs.existsSync(candidate)) extraDirs.push(candidate);
+        }
+      }
+    } catch { }
+
+    for (const dir of [...pathDirs, ...extraDirs]) {
+      const fullPath = path.join(dir, exeName);
+      if (fs.existsSync(fullPath)) {
+        return { exe: fullPath, binDir: dir };
+      }
+    }
+    return { exe: name };
+  }
+
+  /**
    * Private helper to compile/execute code locally on the host machine.
    */
   private async localExecute(
@@ -335,19 +372,24 @@ export class CodeExecutionService {
       }
     }
 
+    let compileBinDir: string | undefined;
     if (resolvedId === 54 || resolvedId === 15 || resolvedId === 53 || resolvedId === 105) { // C++
       fileExt = '.cpp';
       sourceFile = path.join(tempDir, `main${fileExt}`);
       outFile = path.join(tempDir, process.platform === 'win32' ? 'main.exe' : 'main');
       fs.writeFileSync(sourceFile, source_code);
-      compileCommand = `g++ -O2 -std=c++17 "${sourceFile}" -o "${outFile}"`;
+      const gpp = this.resolveExecutable('g++');
+      compileBinDir = gpp.binDir;
+      compileCommand = `"${gpp.exe}" -O2 -std=c++17 "${sourceFile}" -o "${outFile}"`;
       runExe = outFile;
     } else if (resolvedId === 50) { // C
       fileExt = '.c';
       sourceFile = path.join(tempDir, `main${fileExt}`);
       outFile = path.join(tempDir, process.platform === 'win32' ? 'main.exe' : 'main');
       fs.writeFileSync(sourceFile, source_code);
-      compileCommand = `gcc -O2 "${sourceFile}" -o "${outFile}"`;
+      const gcc = this.resolveExecutable('gcc');
+      compileBinDir = gcc.binDir;
+      compileCommand = `"${gcc.exe}" -O2 "${sourceFile}" -o "${outFile}"`;
       runExe = outFile;
     } else if (resolvedId === 60) { // Go
       fileExt = '.go';
@@ -384,9 +426,13 @@ export class CodeExecutionService {
       runArgs = [sourceFile];
     }
 
+    const execEnv = compileBinDir
+      ? { ...process.env, PATH: `${compileBinDir};${process.env.PATH || ''}` }
+      : process.env;
+
     try {
       if (compileCommand) {
-        await execAsync(compileCommand, { timeout: 25000, windowsHide: true });
+        await execAsync(compileCommand, { timeout: 25000, windowsHide: true, env: execEnv });
       }
 
       const startTime = Date.now();
@@ -394,6 +440,7 @@ export class CodeExecutionService {
         const child = spawn(runExe, runArgs, {
           cwd: tempDir,
           windowsHide: true,
+          env: execEnv,
         });
 
         let stdout = '';
@@ -485,7 +532,7 @@ export class CodeExecutionService {
       const isMissingCompiler =
         /is not recognized as an internal or external command|ENOENT|not found/i.test(errOutput);
       const formattedOutput = isMissingCompiler
-        ? `Local compiler not found (${errOutput.trim()}).\n\nJudge0 (${process.env.JUDGE0_API_URL || 'http://localhost:2359'}) is not running. Start Docker Desktop and run:\n  docker compose up -d judge0-server judge0-worker judge0-db judge0-redis\nor install the compiler locally (Java, Python, and Node.js are currently available locally).`
+        ? `Local compiler not found (${errOutput.trim()}). Please install the required compiler/runtime locally and ensure it is on your PATH.`
         : errOutput;
 
       return {

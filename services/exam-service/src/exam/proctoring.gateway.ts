@@ -26,23 +26,32 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
   server: Server;
 
   private readonly logger = new Logger(ProctoringGateway.name);
-  private readonly assignmentCache = new Map<string, { id: string; examId: string; expiresAt: number }>();
+  private readonly assignmentCache = new Map<string, { id: string; examId: string; candidateId?: string; examTitle?: string; trustScore?: number; startedAt?: string | null; expiresAt: number }>();
+  private readonly activeCandidateSockets = new Map<string, Set<string>>();
+  private readonly socketAssignmentMap = new Map<string, string>();
 
   constructor(private readonly prisma: PrismaService) { }
 
-  private async resolveAssignmentMeta(assignmentId: string, examId?: string): Promise<{ id: string; examId: string } | null> {
+  private async resolveAssignmentMeta(assignmentId: string, examId?: string): Promise<{ id: string; examId: string; candidateId?: string; examTitle?: string; trustScore?: number; startedAt?: string | null } | null> {
     const cacheKey = `${assignmentId}:${examId || ''}`;
     const cached = this.assignmentCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
-      return { id: cached.id, examId: cached.examId };
+      return {
+        id: cached.id,
+        examId: cached.examId,
+        candidateId: cached.candidateId,
+        examTitle: cached.examTitle,
+        trustScore: cached.trustScore,
+        startedAt: cached.startedAt,
+      };
     }
 
-    let assignment: { id: string; examId: string } | null = null;
+    let assignment: any = null;
     if (assignmentId && assignmentId.length === 24) {
       try {
         assignment = await this.prisma.examAssignment.findUnique({
           where: { id: assignmentId },
-          select: { id: true, examId: true },
+          select: { id: true, examId: true, candidateId: true, trustScore: true, startedAt: true, exam: { select: { title: true } } },
         });
       } catch (e) { }
     }
@@ -51,15 +60,24 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
       try {
         assignment = await this.prisma.examAssignment.findFirst({
           where: { examId: examId || assignmentId },
-          select: { id: true, examId: true },
+          select: { id: true, examId: true, candidateId: true, trustScore: true, startedAt: true, exam: { select: { title: true } } },
         });
       } catch (e) { }
     }
 
     if (assignment) {
-      this.assignmentCache.set(cacheKey, { ...assignment, expiresAt: Date.now() + 60_000 });
+      const meta = {
+        id: assignment.id,
+        examId: assignment.examId,
+        candidateId: assignment.candidateId,
+        examTitle: assignment.exam?.title,
+        trustScore: assignment.trustScore,
+        startedAt: assignment.startedAt ? new Date(assignment.startedAt).toISOString() : null,
+      };
+      this.assignmentCache.set(cacheKey, { ...meta, expiresAt: Date.now() + 30_000 });
+      return meta;
     }
-    return assignment;
+    return null;
   }
 
   handleConnection(client: Socket) {
@@ -81,8 +99,36 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     this.logger.log(`Client connected: ${client.id}`);
   }
 
-  handleDisconnect(client: Socket) {
+  async handleDisconnect(client: Socket) {
     this.logger.log(`Client disconnected: ${client.id}`);
+    const assignmentId = this.socketAssignmentMap.get(client.id);
+    if (assignmentId) {
+      this.socketAssignmentMap.delete(client.id);
+      const sockets = this.activeCandidateSockets.get(assignmentId);
+      if (sockets) {
+        sockets.delete(client.id);
+        if (sockets.size === 0) {
+          this.activeCandidateSockets.delete(assignmentId);
+          this.server.to('proctor-console').emit('candidate-status-changed', {
+            assignmentId,
+            sessionStatus: 'DISCONNECTED',
+            isConnected: false,
+          });
+          if (assignmentId.length === 24) {
+            try {
+              await this.prisma.examAssignment.updateMany({
+                where: {
+                  id: assignmentId,
+                  status: 'IN_PROGRESS',
+                  sessionStatus: { notIn: ['TERMINATED', 'SUBMITTED'] },
+                },
+                data: { sessionStatus: 'DISCONNECTED' },
+              });
+            } catch (e) { }
+          }
+        }
+      }
+    }
   }
 
   @SubscribeMessage('join-room')
@@ -101,11 +147,29 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
       }
       await client.join('proctor-console');
       this.logger.log(`Socket ${client.id} joined proctor-console`);
+      client.emit('active-candidates-sync', {
+        activeAssignmentIds: Array.from(this.activeCandidateSockets.keys()),
+      });
       return { event: 'joined', data: { assignmentId, role } };
     }
 
     await client.join(assignmentId);
     this.logger.log(`Socket ${client.id} joined room ${assignmentId} as ${role}`);
+
+    if (role === 'candidate') {
+      const resolved = await this.resolveAssignmentMeta(assignmentId);
+      const trackedId = resolved ? resolved.id : assignmentId;
+      this.socketAssignmentMap.set(client.id, trackedId);
+      if (!this.activeCandidateSockets.has(trackedId)) {
+        this.activeCandidateSockets.set(trackedId, new Set());
+      }
+      this.activeCandidateSockets.get(trackedId)!.add(client.id);
+      this.server.to('proctor-console').emit('candidate-status-changed', {
+        assignmentId: trackedId,
+        sessionStatus: 'ACTIVE',
+        isConnected: true,
+      });
+    }
 
     if (role === 'candidate' && assignmentId.length === 24) {
       try {
@@ -259,11 +323,27 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
       incident = { id: `inc_${Date.now()}`, timestamp: new Date() };
     }
 
-    // Decrease trust score
-    let decrement = 5;
-    if (severity === 'MEDIUM') decrement = 15;
-    if (severity === 'HIGH') decrement = 25;
-    if (flagType === 'TAB_SWITCH') decrement = 15;
+    // Decrease trust score deterministically based on candidate action (flagType) & severity
+    const ACTION_PENALTIES: Record<string, number> = {
+      RIGHT_CLICK_ATTEMPT: 5,
+      WINDOW_FOCUS_LOST: 10,
+      KEYBOARD_BYPASS_ATTEMPT: 10,
+      FACE_ABSENCE: 10,
+      TAB_SWITCH: 15,
+      CLIPBOARD_ACCESS: 15,
+      FULLSCREEN_EXIT: 15,
+      PRINTSCREEN_ATTEMPT: 20,
+      IMPLAUSIBLE_TYPING_SPEED: 20,
+      CAMERA_DISCONNECTED: 20,
+      CAMERA_UNAVAILABLE: 20,
+      CAMERA_COVERED: 20,
+      DEVTOOLS_OPENED: 25,
+      MULTIPLE_FACES: 25,
+    };
+    let decrement = ACTION_PENALTIES[flagType];
+    if (decrement === undefined) {
+      decrement = severity === 'HIGH' ? 25 : severity === 'MEDIUM' ? 15 : 5;
+    }
 
     const newTrustScore = Math.max(0, currentTrustScore - decrement);
     const warningLimit = assignment?.exam?.sensitivityWarningLimit ?? 50;
@@ -372,8 +452,12 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
 
     const payload = {
       assignmentId: assignment ? assignment.id : assignmentId,
+      candidateId: assignment?.candidateId,
       candidateName: candidateName || 'Candidate',
       examId: assignment ? assignment.examId : examId,
+      examTitle: assignment?.examTitle,
+      trustScore: assignment?.trustScore,
+      startedAt: assignment?.startedAt,
       screenshot,
       timestamp: new Date().toISOString(),
     };
