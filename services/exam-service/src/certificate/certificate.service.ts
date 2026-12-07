@@ -70,7 +70,8 @@ export class CertificateService {
       if (token) {
         headers['Authorization'] = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
       }
-      const response = await fetch(`http://localhost:3003/api/v1/users/${candidateId}`, { headers });
+      const userServiceUrl = (process.env.USER_SERVICE_URL || 'http://localhost:3003').replace(/\/$/, '');
+      const response = await fetch(`${userServiceUrl}/api/v1/users/${candidateId}`, { headers });
       if (response.ok) {
         const body = await response.json();
         const user = body.data || body;
@@ -91,7 +92,8 @@ export class CertificateService {
       if (token) {
         headers['Authorization'] = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
       }
-      const response = await fetch(`http://localhost:3002/api/v1/tenants/${tenantId}`, { headers });
+      const tenantServiceUrl = (process.env.TENANT_SERVICE_URL || 'http://localhost:3002').replace(/\/$/, '');
+      const response = await fetch(`${tenantServiceUrl}/api/v1/tenants/${tenantId}`, { headers });
       if (response.ok) {
         const body = await response.json();
         const tenant = body.data || body;
@@ -298,7 +300,7 @@ export class CertificateService {
          .text(cert.candidateName, 90, 205);
 
       // Description text block
-      const percentage = ((cert.score / cert.totalMarks) * 100).toFixed(1);
+      const percentage = cert.totalMarks > 0 ? ((cert.score / cert.totalMarks) * 100).toFixed(1) : '0.0';
       doc.fillColor('#7F8C8D')
          .font('Times-Roman')
          .fontSize(11)
@@ -342,11 +344,12 @@ export class CertificateService {
          .stroke('#555555');
 
       // Verification QR Metadata text (Mirroring QR code placement)
+      const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '');
       doc.fillColor('#95A5A6')
          .font('Courier')
          .fontSize(8)
          .text(`VERIFICATION ID: ${cert.id}`, 90, height - 50)
-         .text(`VERIFY PORTAL: http://localhost:3000/verify/${cert.id}`, 90, height - 38);
+         .text(`VERIFY PORTAL: ${frontendUrl}/verify/${cert.id}`, 90, height - 38);
 
       doc.end();
     });

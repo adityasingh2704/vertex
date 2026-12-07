@@ -46,7 +46,7 @@ export default function IncidentsPage() {
         if (tenantId) {
           try {
             const uRes = await userApi.list({ tenantId, limit: 100 });
-            const uList = uRes.data?.data?.items || uRes.data?.data || uRes.data || [];
+            const uList = uRes.data?.data?.data || uRes.data?.data?.items || uRes.data?.data || uRes.data || [];
             if (Array.isArray(uList)) {
               uList.forEach((u: any) => {
                 userMap[u.id] = `${u.firstName} ${u.lastName}`;
@@ -93,11 +93,8 @@ export default function IncidentsPage() {
         prev.map((inc) => (inc.id === id ? { ...inc, status: newStatus } : inc)),
       );
       addToast(`Incident status updated to ${newStatus}`, 'success');
-    } catch (err) {
-      setIncidents((prev) =>
-        prev.map((inc) => (inc.id === id ? { ...inc, status: newStatus } : inc)),
-      );
-      addToast(`Incident status updated to ${newStatus}`, 'success');
+    } catch (err: any) {
+      addToast(err?.response?.data?.message || 'Failed to update incident status', 'error');
     }
   };
 

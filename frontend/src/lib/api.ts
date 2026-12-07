@@ -6,6 +6,16 @@ if (!rawUrl.includes('/api/v1')) {
 }
 const BASE_API_URL = rawUrl;
 
+export function getProctoringSocketUrl(): string {
+  if (process.env.NEXT_PUBLIC_SOCKET_URL) {
+    return process.env.NEXT_PUBLIC_SOCKET_URL;
+  }
+  if (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+    return 'https://xe-exam-service.onrender.com';
+  }
+  return 'http://localhost:3004';
+}
+
 const AUTH_URL     = BASE_API_URL;
 const TENANT_URL   = BASE_API_URL;
 const USER_URL     = BASE_API_URL;
@@ -24,11 +34,82 @@ const attachToken = (config: any) => {
   return config;
 };
 
+let refreshPromise: Promise<string | null> | null = null;
+
+async function refreshAccessToken(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  const refreshToken = localStorage.getItem('xe_refresh_token');
+  if (!refreshToken) return null;
+
+  if (!refreshPromise) {
+    refreshPromise = axios
+      .post(`${AUTH_URL}/auth/refresh`, { refreshToken })
+      .then((res) => {
+        const newToken = res.data?.data?.accessToken || res.data?.accessToken;
+        if (newToken) {
+          localStorage.setItem('xe_access_token', newToken);
+          return newToken;
+        }
+        return null;
+      })
+      .catch(() => {
+        localStorage.removeItem('xe_access_token');
+        localStorage.removeItem('xe_refresh_token');
+        localStorage.removeItem('xe_user');
+        return null;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
 // Generic factory for a service axios instance
 function makeClient(baseURL: string) {
   const client = axios.create({ baseURL, timeout: 60000, headers: { 'Content-Type': 'application/json' } });
   client.interceptors.request.use(attachToken, (e) => Promise.reject(e));
+  client.interceptors.response.use(
+    (res) => res,
+    async (error) => {
+      const original = error.config;
+      const url: string = original?.url || '';
+      const isAuthEndpoint =
+        url.includes('/auth/login') || url.includes('/auth/register') || url.includes('/auth/refresh');
+
+      if (error.response?.status === 401 && original && !original._retry && !isAuthEndpoint) {
+        original._retry = true;
+        const newToken = await refreshAccessToken();
+        if (newToken) {
+          original.headers = original.headers || {};
+          original.headers.Authorization = `Bearer ${newToken}`;
+          return client(original);
+        }
+        if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+          window.location.href = '/login';
+        }
+      }
+      return Promise.reject(error);
+    },
+  );
   return client;
+}
+
+export function extractList<T = any>(resObj: any): T[] {
+  if (Array.isArray(resObj)) return resObj;
+  if (Array.isArray(resObj?.data?.data)) return resObj.data.data;
+  if (Array.isArray(resObj?.data?.items)) return resObj.data.items;
+  if (Array.isArray(resObj?.data?.exams)) return resObj.data.exams;
+  if (Array.isArray(resObj?.data?.users)) return resObj.data.users;
+  if (Array.isArray(resObj?.data?.tenants)) return resObj.data.tenants;
+  if (Array.isArray(resObj?.data?.questions)) return resObj.data.questions;
+  if (Array.isArray(resObj?.data)) return resObj.data;
+  if (Array.isArray(resObj?.items)) return resObj.items;
+  if (Array.isArray(resObj?.exams)) return resObj.exams;
+  if (Array.isArray(resObj?.users)) return resObj.users;
+  if (Array.isArray(resObj?.tenants)) return resObj.tenants;
+  if (Array.isArray(resObj?.questions)) return resObj.questions;
+  return [];
 }
 
 export const api        = makeClient(EXAM_URL);   // legacy default (kept for compatibility)
@@ -196,6 +277,15 @@ export const userApi = {
 
   import: (tenantId: string, users: Record<string, unknown>[]) =>
     userAxios.post('/users/import', { tenantId, users }),
+
+  createDsarRequest: (data: { userId: string; tenantId: string; type: 'EXPORT' | 'DELETION' }) =>
+    userAxios.post('/users/dsar', data),
+
+  getDsarRequests: (params: { userId: string; tenantId: string; role: string }) =>
+    userAxios.get('/users/dsar/list', { params }),
+
+  downloadDsarExport: (userId: string) =>
+    userAxios.get(`/users/${userId}/dsar-download`),
 };
 
 // ── Tenant API ────────────────────────────────

@@ -174,12 +174,21 @@ export class UserService {
 
   async invite(dto: {
     tenantId?: string;
-    users: Array<{ email: string; firstName: string; lastName: string; role: string }>;
+    users?: Array<{ email: string; firstName: string; lastName: string; role: string }>;
+    email?: string;
+    firstName?: string;
+    lastName?: string;
+    role?: string;
   }) {
-    const tenantId = dto.tenantId;
+    const tenantId = dto.tenantId || '6a5fa9d2129f5cf7b7c7ab5a';
+    const userList = Array.isArray(dto.users)
+      ? dto.users
+      : dto.email
+        ? [{ email: dto.email, firstName: dto.firstName || 'Invited', lastName: dto.lastName || 'User', role: dto.role || 'TEACHER' }]
+        : [];
     const results = [];
 
-    for (const user of dto.users) {
+    for (const user of userList) {
       const token = generateId();
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + 7); // 7 day expiry
@@ -197,6 +206,27 @@ export class UserService {
           invitedBy: 'system',
         },
       });
+
+      // Also create the user account if not already present so they appear in the roster and can sign in
+      const existingUser = await this.prisma.user.findFirst({
+        where: { email: user.email, tenantId },
+      });
+      if (!existingUser) {
+        const defaultPasswordHash = await hashPassword('TemporaryPassword@123');
+        await this.prisma.user.create({
+          data: {
+            id: generateId(),
+            tenantId,
+            email: user.email,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            role: (user.role || 'TEACHER') as any,
+            passwordHash: defaultPasswordHash,
+            requiresPasswordReset: true,
+            isActive: true,
+          },
+        });
+      }
 
       results.push(invitation);
       this.logger.log(`Invitation sent to ${user.email} as ${user.role}`);

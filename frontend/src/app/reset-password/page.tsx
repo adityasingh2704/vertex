@@ -10,6 +10,7 @@ function ResetPasswordForm() {
   const searchParams = useSearchParams();
   const token = searchParams.get('token') || '';
 
+  const [currentPassword, setCurrentPassword] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -30,8 +31,7 @@ function ResetPasswordForm() {
       if (token) {
         await authApi.confirmPasswordReset(token, password);
       } else {
-        const currentPassword = 'TemporaryPassword@123';
-        await authApi.firstLoginReset(currentPassword, password, confirmPassword);
+        await authApi.firstLoginReset(currentPassword || 'TemporaryPassword@123', password, confirmPassword);
       }
       setSuccess(true);
       setTimeout(() => {
@@ -66,6 +66,20 @@ function ResetPasswordForm() {
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
+          {!token && (
+            <div>
+              <label className="input-label" htmlFor="current-password">Temporary Password</label>
+              <input
+                id="current-password"
+                type="password"
+                className="input"
+                placeholder="Enter your temporary password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                required
+              />
+            </div>
+          )}
           <div>
             <label className="input-label" htmlFor="new-password">New Password</label>
             <input

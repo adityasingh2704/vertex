@@ -18,10 +18,10 @@
     "forceConsistentCasingInFileNames": false,
     "noFallthroughCasesInSwitch": false,
     "paths": {
-      "@xe-recruiters/shared-types": ["../../packages/shared-types/src", "../../packages/shared-types/dist"],
-      "@xe-recruiters/shared-types/*": ["../../packages/shared-types/src/*", "../../packages/shared-types/dist/*"],
-      "@xe-recruiters/shared-utils": ["../../packages/shared-utils/src", "../../packages/shared-utils/dist"],
-      "@xe-recruiters/shared-utils/*": ["../../packages/shared-utils/src/*", "../../packages/shared-utils/dist/*"]
+      "@xe-recruiters/shared-types": ["../../packages/shared-types/dist"],
+      "@xe-recruiters/shared-types/*": ["../../packages/shared-types/dist/*"],
+      "@xe-recruiters/shared-utils": ["../../packages/shared-utils/dist"],
+      "@xe-recruiters/shared-utils/*": ["../../packages/shared-utils/dist/*"]
     }
   }
 }

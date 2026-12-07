@@ -5,9 +5,11 @@ import {
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { QuestionService } from './question.service';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Roles } from '../guards/auth.guard';
 
 @ApiTags('questions')
 @Controller(['questions', 'api/v1/questions'])
+@Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
 @ApiBearerAuth()
 export class QuestionController {
   constructor(private readonly questionService: QuestionService) {}
@@ -50,7 +52,6 @@ export class QuestionController {
   }
 
   @Delete(':id')
-  @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Soft delete / deactivate a question' })
   async delete(@Param('id') id: string) {
     return this.questionService.delete(id);

@@ -18,14 +18,14 @@ export default function LoginPage() {
   const [showTenantField, setShowTenantField] = useState(false);
 
   useEffect(() => {
-    // Pre-warm backend microservices silently when user opens login page
+    // Pre-warm backend auth service silently when user opens login page
     const prewarm = async () => {
       try {
-        const gatewayUrl = (process.env.NEXT_PUBLIC_API_URL || 'https://xe-api-gateway.onrender.com/api/v1')
-          .replace(/\/$/, '')
-          .replace(/\/api\/v1\/?$/, '');
-        fetch(`${gatewayUrl}/health`).catch(() => { });
-        fetch(`https://xe-auth-service.onrender.com/api/v1/health`).catch(() => { });
+        let apiUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000/api/v1').trim().replace(/\/$/, '');
+        if (!apiUrl.includes('/api/v1')) {
+          apiUrl = `${apiUrl}/api/v1`;
+        }
+        fetch(`${apiUrl}/auth/health`).catch(() => {});
       } catch {
         // ignore
       }
@@ -248,7 +248,7 @@ export default function LoginPage() {
 
           {/* Registration Redirect */}
           <div className="mt-4 text-center text-sm">
-            <span className="text-text-muted">Don't have an account? </span>
+            <span className="text-text-muted">Don&apos;t have an account? </span>
             <button
               type="button"
               className="text-cta hover:text-cta-hover font-semibold transition-colors animate-pulse"

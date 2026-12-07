@@ -1,8 +1,8 @@
 {
-  "name": "vertex",
+  "name": "xe-recruiters",
   "version": "1.0.0",
   "private": true,
-  "description": "Vertex - Enterprise AI-Proctored Examination Platform",
+  "description": "Enterprise AI-Proctored Examination Platform",
   "workspaces": [
     "packages/*",
     "services/*",
@@ -10,6 +10,7 @@
   ],
   "scripts": {
     "dev": "turbo run dev",
+    "start": "turbo run start",
     "build": "turbo run build",
     "test": "turbo run test",
     "lint": "turbo run lint",

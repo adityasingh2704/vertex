@@ -1,8 +1,6 @@
 # Docker Compose for Xe-Recruiters Development Environment
 # Provides: PostgreSQL, Redis, Kafka (KRaft), MinIO
 
-version: '3.8'
-
 services:
   # ── PostgreSQL ──────────────────────────────────────
   postgres:

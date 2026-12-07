@@ -191,12 +191,13 @@ export default function CreateExamPage() {
       // 4. Auto-assign to all candidates in the tenant
       if (tenantId) {
         try {
-          const usersRes = await userApi.list({ role: 'CANDIDATE', tenantId });
+          const usersRes = await userApi.list({ role: 'CANDIDATE', tenantId, limit: 1000 });
           const uData = usersRes.data;
           let candidates: any[] = [];
           if (Array.isArray(uData)) candidates = uData;
-          else if (Array.isArray(uData?.data)) candidates = uData.data;
+          else if (Array.isArray(uData?.data?.data)) candidates = uData.data.data;
           else if (Array.isArray(uData?.data?.items)) candidates = uData.data.items;
+          else if (Array.isArray(uData?.data)) candidates = uData.data;
           else if (Array.isArray(uData?.items)) candidates = uData.items;
 
           if (candidates.length > 0) {

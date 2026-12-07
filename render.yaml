@@ -96,6 +96,18 @@ services:
         value: mongodb+srv://adityasinghasks_db_user:XERECRUIT123456@cluster0.79ua2y5.mongodb.net/xe_exam?retryWrites=true&w=majority&appName=Cluster0
       - key: JUDGE0_API_URL
         value: https://judge0-ce.p.rapidapi.com
+      - key: JUDGE0_RAPIDAPI_KEY
+        sync: false
+      - key: JUDGE0_RAPIDAPI_HOST
+        value: judge0-ce.p.rapidapi.com
+      - key: USER_SERVICE_URL
+        value: https://xe-user-service.onrender.com
+      - key: TENANT_SERVICE_URL
+        value: https://xe-tenant-service.onrender.com
+      - key: FRONTEND_URL
+        sync: false
+      - key: JWT_SECRET
+        value: xe-recruiters-jwt-secret-change-in-production-2024
 
   # ── Question Bank Service ────────────────────────────────
   - type: web
@@ -111,3 +123,5 @@ services:
         value: production
       - key: QUESTION_DATABASE_URL
         value: mongodb+srv://adityasinghasks_db_user:XERECRUIT123456@cluster0.79ua2y5.mongodb.net/xe_question?retryWrites=true&w=majority&appName=Cluster0
+      - key: JWT_SECRET
+        value: xe-recruiters-jwt-secret-change-in-production-2024

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { clsx } from 'clsx';
@@ -103,21 +103,32 @@ export default function ExamsPage() {
     }
   }, [attemptAnswers, isAttempting, activeQuestionsList.length, sendProgressUpdate]);
 
-  if (user?.role === 'PROCTOR') {
-    return (
-      <div className="card text-center py-16 px-6 space-y-4 border border-dashed border-primary/20 bg-surface-card rounded-2xl animate-fade-in">
-        <div className="w-16 h-16 rounded-full bg-primary/10 text-primary flex items-center justify-center mx-auto">
-          <span className="material-symbols-outlined text-3xl">videocam</span>
-        </div>
-        <div className="space-y-1 max-w-md mx-auto">
-          <h3 className="text-headline-md font-bold text-text-primary">Exam Creation Reserved for Teachers</h3>
-          <p className="text-xs text-text-muted leading-relaxed">
-            Exam authoring, question bank management, and scheduling are managed by Teachers. As a Proctor, your primary focus is real-time monitoring in the <a href="/dashboard/proctoring" className="text-primary underline font-semibold">Live Proctoring Console</a> and investigating flagged events in the <a href="/dashboard/incidents" className="text-primary underline font-semibold">Incidents Log</a>.
-          </p>
-        </div>
-      </div>
-    );
-  }
+  const liveVideoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (!isAttempting || !detailedExam?.enableProctoring) return;
+    let stream: MediaStream | null = null;
+    let cancelled = false;
+    navigator.mediaDevices
+      ?.getUserMedia({ video: true })
+      .then((s) => {
+        if (cancelled) {
+          s.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        stream = s;
+        if (liveVideoRef.current) {
+          liveVideoRef.current.srcObject = s;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, [isAttempting, detailedExam?.enableProctoring]);
 
   const tabs = isCandidate 
     ? ['All', 'Scheduled', 'In Progress', 'Completed'] 
@@ -180,24 +191,26 @@ export default function ExamsPage() {
   }, [activeTab, user, isCandidate]);
 
   useEffect(() => {
-    fetchExams();
-  }, [fetchExams]);
+    if (user?.role !== 'PROCTOR') {
+      fetchExams();
+    }
+  }, [fetchExams, user?.role]);
 
-  // Handle attempt timer
+  // Handle attempt timer countdown
   useEffect(() => {
-    if (!isAttempting || timeRemaining <= 0) return;
+    if (!isAttempting) return;
     const timer = setInterval(() => {
-      setTimeRemaining((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          handleSubmitAttempt(true); // Auto-submit when time expires
-          return 0;
-        }
-        return prev - 1;
-      });
+      setTimeRemaining((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, [isAttempting, timeRemaining]);
+  }, [isAttempting]);
+
+  // Auto-submit when timer hits 0
+  useEffect(() => {
+    if (isAttempting && timeRemaining === 0 && !submittingAttempt) {
+      handleSubmitAttempt(true);
+    }
+  }, [isAttempting, timeRemaining, submittingAttempt]);
 
   // Auto-start proctored exam after onboarding redirection
   useEffect(() => {
@@ -312,14 +325,19 @@ export default function ExamsPage() {
       await examApi.submitAttempt(detailedExam.id, candidateId, serializedAnswers, detailedExam.totalMarks);
 
       addToast(auto ? 'Exam time expired! Attempt auto-submitted.' : 'Exam attempt submitted successfully!', 'success');
-    } catch (err: any) {
-      const errMsg = err?.response?.data?.message || 'Exam attempt concluded.';
-      addToast(auto ? 'Exam attempt finished.' : errMsg, err?.response?.status === 400 ? 'warning' : 'info');
-    } finally {
       setAttemptFinished(true);
       setIsAttempting(false);
-      setSubmittingAttempt(false);
       fetchExams();
+    } catch (err: any) {
+      const errMsg = err?.response?.data?.message || 'Failed to submit exam attempt. Please try again.';
+      addToast(errMsg, 'error');
+      if (auto) {
+        setAttemptFinished(true);
+        setIsAttempting(false);
+        fetchExams();
+      }
+    } finally {
+      setSubmittingAttempt(false);
     }
   };
 
@@ -381,6 +399,22 @@ export default function ExamsPage() {
       return !isCompleted;
     }
   });
+
+  if (user?.role === 'PROCTOR') {
+    return (
+      <div className="card text-center py-16 px-6 space-y-4 border border-dashed border-primary/20 bg-surface-card rounded-2xl animate-fade-in">
+        <div className="w-16 h-16 rounded-full bg-primary/10 text-primary flex items-center justify-center mx-auto">
+          <span className="material-symbols-outlined text-3xl">videocam</span>
+        </div>
+        <div className="space-y-1 max-w-md mx-auto">
+          <h3 className="text-headline-md font-bold text-text-primary">Exam Creation Reserved for Teachers</h3>
+          <p className="text-xs text-text-muted leading-relaxed">
+            Exam authoring, question bank management, and scheduling are managed by Teachers. As a Proctor, your primary focus is real-time monitoring in the <a href="/dashboard/proctoring" className="text-primary underline font-semibold">Live Proctoring Console</a> and investigating flagged events in the <a href="/dashboard/incidents" className="text-primary underline font-semibold">Incidents Log</a>.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (mounted && isAttempting && detailedExam) {
     return createPortal(
@@ -475,10 +509,14 @@ export default function ExamsPage() {
                     {questionsMap[activeQuestionsList[currentQuestionIndex]].body}
                   </p>
 
-                  {/* MCQ Options Styling */}
-                  {questionsMap[activeQuestionsList[currentQuestionIndex]].type === 'MCQ' ? (
+                  {/* MCQ / TRUE_FALSE / MRQ / ESSAY / PROGRAMMING */}
+                  {(questionsMap[activeQuestionsList[currentQuestionIndex]].type === 'MCQ' ||
+                    questionsMap[activeQuestionsList[currentQuestionIndex]].type === 'TRUE_FALSE') ? (
                     <div className="space-y-3 mt-6">
-                      {(questionsMap[activeQuestionsList[currentQuestionIndex]].options || []).map((opt: any, optIdx: number) => (
+                      {(questionsMap[activeQuestionsList[currentQuestionIndex]].options?.length
+                        ? questionsMap[activeQuestionsList[currentQuestionIndex]].options
+                        : [{ text: 'True' }, { text: 'False' }]
+                      ).map((opt: any, optIdx: number) => (
                         <label
                           key={opt.text}
                           className={clsx(
@@ -511,7 +549,53 @@ export default function ExamsPage() {
                         </label>
                       ))}
                     </div>
-                  ) : questionsMap[activeQuestionsList[currentQuestionIndex]].type === 'ESSAY' ? (
+                  ) : questionsMap[activeQuestionsList[currentQuestionIndex]].type === 'MRQ' ? (
+                    <div className="space-y-3 mt-6">
+                      <p className="text-xs text-text-muted font-medium">Select all that apply:</p>
+                      {(questionsMap[activeQuestionsList[currentQuestionIndex]].options || []).map((opt: any, optIdx: number) => {
+                        const currentQId = activeQuestionsList[currentQuestionIndex];
+                        let selectedArr: string[] = [];
+                        try {
+                          const raw = attemptAnswers[currentQId];
+                          if (raw) {
+                            const parsed = JSON.parse(raw);
+                            selectedArr = Array.isArray(parsed) ? parsed : [raw];
+                          }
+                        } catch {
+                          selectedArr = attemptAnswers[currentQId] ? [attemptAnswers[currentQId]] : [];
+                        }
+                        const isSelected = selectedArr.includes(opt.text);
+                        return (
+                          <label
+                            key={opt.text}
+                            className={clsx(
+                              "flex items-center gap-4 p-4 border-2 rounded-2xl cursor-pointer transition-all",
+                              isSelected
+                                ? "border-primary bg-primary/10 text-text-primary shadow-sm font-semibold"
+                                : "border-border bg-surface-page text-text-secondary hover:bg-surface-container"
+                            )}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => {
+                                const next = isSelected
+                                  ? selectedArr.filter((v) => v !== opt.text)
+                                  : [...selectedArr, opt.text];
+                                setAttemptAnswers((prev) => ({
+                                  ...prev,
+                                  [currentQId]: next.length > 0 ? JSON.stringify(next) : '',
+                                }));
+                              }}
+                              className="w-4 h-4 rounded text-primary border-border focus:ring-primary"
+                            />
+                            <span className="text-sm font-medium leading-relaxed">{opt.text}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : questionsMap[activeQuestionsList[currentQuestionIndex]].type === 'ESSAY' ||
+                    questionsMap[activeQuestionsList[currentQuestionIndex]].type === 'SHORT_ANSWER' ? (
                     /* Essay Answer Area */
                     <div className="mt-4">
                       <textarea
@@ -580,13 +664,7 @@ export default function ExamsPage() {
             {detailedExam.enableProctoring && (
               <div className="border border-border rounded-2xl overflow-hidden relative bg-black aspect-video shrink-0 shadow-lg">
                 <video
-                  ref={(el) => {
-                    if (el && isAttempting) {
-                      navigator.mediaDevices.getUserMedia({ video: true }).then((s) => {
-                        el.srcObject = s;
-                      }).catch(() => {});
-                    }
-                  }}
+                  ref={liveVideoRef}
                   autoPlay
                   playsInline
                   muted
@@ -605,7 +683,7 @@ export default function ExamsPage() {
               <div className="flex items-center justify-between mb-4 pb-2 border-b border-border shrink-0">
                 <h4 className="text-xs font-bold text-text-primary uppercase tracking-wider">Question Navigator</h4>
                 <span className="text-[10px] font-bold text-text-muted font-mono bg-surface-page px-2 py-0.5 rounded-full border border-border">
-                  {Object.keys(attemptAnswers).length} / {activeQuestionsList.length} Answered
+                  {Object.values(attemptAnswers).filter(Boolean).length} / {activeQuestionsList.length} Answered
                 </span>
               </div>
 
@@ -983,7 +1061,7 @@ export default function ExamsPage() {
 
                   <div className="border border-white/5 rounded-xl bg-white/5 p-4 mb-6">
                     <p className="text-xs text-text-muted leading-relaxed">
-                      You can monitor the evaluation status under the <strong>"Exams Taken"</strong> section in your sidebar.
+                      You can monitor the evaluation status under the <strong>&quot;Exams Taken&quot;</strong> section in your sidebar.
                     </p>
                   </div>
 
@@ -1056,7 +1134,9 @@ function ProgrammingWorkspace({ question, value, onChange }: { question: any, va
   // Parse test cases
   let parsedTestCases: Array<{ input: string; expected_output: string }> = [];
   try {
-    if (question.testCases) {
+    if (Array.isArray(question.testCases)) {
+      parsedTestCases = question.testCases;
+    } else if (typeof question.testCases === 'string' && question.testCases) {
       parsedTestCases = JSON.parse(question.testCases);
     }
   } catch (err) {

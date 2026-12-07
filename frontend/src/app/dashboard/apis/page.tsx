@@ -176,7 +176,7 @@ export default function ApisPage() {
             <TableSkeleton rows={2} cols={3} />
           ) : apiKeys.length === 0 ? (
             <div className="text-center py-8 text-xs text-text-muted border border-dashed border-white/5 rounded-xl bg-white/5">
-              No API keys generated yet. Click "Generate API Key" to provision developer credentials.
+              No API keys generated yet. Click &quot;Generate API Key&quot; to provision developer credentials.
             </div>
           ) : (
             <table className="w-full">

@@ -3,10 +3,12 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { tenantApi } from '@/lib/api';
+import { useAuthStore } from '@/stores/authStore';
 import { VertexLogo } from '@/components/brand/VertexLogo';
 
 export default function OnboardingWizard() {
   const router = useRouter();
+  const { user } = useAuthStore();
   const [step, setStep] = useState(1);
 
   // Form states
@@ -35,11 +37,27 @@ export default function OnboardingWizard() {
   const handleComplete = async () => {
     setIsLoading(true);
     try {
-      // Simulating tenant creation & settings configuration
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const tenantId = user?.tenantId;
+      if (tenantId && tenantId !== 'platform_admin') {
+        await tenantApi.updateBranding(tenantId, {
+          companyName: orgName || undefined,
+          logoUrl: logoUrl || undefined,
+          primaryColor,
+          secondaryColor,
+        });
+        await tenantApi.updateSettings(tenantId, {
+          timezone,
+          locale,
+          dateFormat,
+          enableEmailNotifications: enableEmail,
+          enableInAppNotifications: enableInApp,
+          enableProctoring,
+        });
+      }
       router.push('/dashboard');
     } catch (err) {
       console.error(err);
+      router.push('/dashboard');
     } finally {
       setIsLoading(false);
     }

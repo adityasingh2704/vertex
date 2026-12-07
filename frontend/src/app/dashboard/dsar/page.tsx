@@ -1,6 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { userApi } from '@/lib/api';
+import { useAuthStore } from '@/stores/authStore';
 import { useToastStore } from '@/components/ui/Toast';
 import Modal from '@/components/ui/Modal';
 import { clsx } from 'clsx';
@@ -9,36 +11,88 @@ interface RequestLog {
   id: string;
   type: 'EXPORT' | 'DELETION';
   status: 'PENDING' | 'COMPLETED' | 'REJECTED';
-  date: string;
+  createdAt?: string;
+  date?: string;
 }
 
 export default function DSARPage() {
+  const { user } = useAuthStore();
   const { addToast } = useToastStore();
-  const [requests, setRequests] = useState<RequestLog[]>([
-    { id: 'req-1', type: 'EXPORT', status: 'COMPLETED', date: '2026-07-10T14:30:00Z' },
-  ]);
+  const [requests, setRequests] = useState<RequestLog[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [requestType, setRequestType] = useState<'EXPORT' | 'DELETION' | null>(null);
+
+  const fetchRequests = useCallback(async () => {
+    if (!user?.id || !user?.tenantId) {
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    try {
+      const res = await userApi.getDsarRequests({
+        userId: user.id,
+        tenantId: user.tenantId,
+        role: user.role,
+      });
+      const list = res.data?.data || res.data || [];
+      setRequests(Array.isArray(list) ? list : []);
+    } catch {
+      setRequests([]);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [user?.id, user?.tenantId, user?.role]);
+
+  useEffect(() => {
+    fetchRequests();
+  }, [fetchRequests]);
 
   const handleRequest = (type: 'EXPORT' | 'DELETION') => {
     setRequestType(type);
     setModalOpen(true);
   };
 
-  const submitRequest = () => {
-    if (!requestType) return;
-    
-    const newReq: RequestLog = {
-      id: `req-${Date.now()}`,
-      type: requestType,
-      status: 'PENDING',
-      date: new Date().toISOString(),
-    };
-    
-    setRequests([newReq, ...requests]);
-    addToast(`Data ${requestType.toLowerCase()} request submitted successfully.`, 'success');
-    setModalOpen(false);
+  const submitRequest = async () => {
+    if (!requestType || !user?.id || !user?.tenantId) return;
+    setIsSubmitting(true);
+    try {
+      await userApi.createDsarRequest({
+        userId: user.id,
+        tenantId: user.tenantId,
+        type: requestType,
+      });
+      addToast(`Data ${requestType.toLowerCase()} request submitted successfully.`, 'success');
+      setModalOpen(false);
+      fetchRequests();
+    } catch (err: any) {
+      addToast(err.response?.data?.message || 'Failed to submit DSAR request', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleDownloadExport = async () => {
+    if (!user?.id) return;
+    try {
+      const res = await userApi.downloadDsarExport(user.id);
+      const bundle = res.data?.data || res.data;
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `dsar-data-export-${user.id}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      addToast('Personal data export downloaded!', 'success');
+      fetchRequests();
+    } catch {
+      addToast('Failed to download personal data export', 'error');
+    }
   };
 
   const getStatusBadge = (status: string) => {
@@ -107,21 +161,43 @@ export default function DSARPage() {
               <th className="table-cell text-left font-medium">Type</th>
               <th className="table-cell text-left font-medium">Date</th>
               <th className="table-cell text-left font-medium">Status</th>
+              <th className="table-cell text-right font-medium">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {requests.map((req) => (
-              <tr key={req.id} className="table-row">
-                <td className="table-cell font-mono text-xs text-text-secondary">{req.id}</td>
-                <td className="table-cell text-sm font-medium">{req.type === 'EXPORT' ? 'Data Export' : 'Account Deletion'}</td>
-                <td className="table-cell text-sm text-text-muted">{formatDate(req.date)}</td>
-                <td className="table-cell">
-                  <span className={clsx('badge text-xs', getStatusBadge(req.status))}>
-                    {req.status}
-                  </span>
-                </td>
+            {isLoading ? (
+              <tr>
+                <td colSpan={5} className="table-cell text-center text-sm text-text-muted py-8">Loading requests...</td>
               </tr>
-            ))}
+            ) : requests.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="table-cell text-center text-sm text-text-muted py-8">No data requests submitted yet.</td>
+              </tr>
+            ) : (
+              requests.map((req) => (
+                <tr key={req.id} className="table-row">
+                  <td className="table-cell font-mono text-xs text-text-secondary">{req.id}</td>
+                  <td className="table-cell text-sm font-medium">{req.type === 'EXPORT' ? 'Data Export' : 'Account Deletion'}</td>
+                  <td className="table-cell text-sm text-text-muted">{formatDate(req.createdAt || req.date || new Date().toISOString())}</td>
+                  <td className="table-cell">
+                    <span className={clsx('badge text-xs', getStatusBadge(req.status))}>
+                      {req.status}
+                    </span>
+                  </td>
+                  <td className="table-cell text-right">
+                    {req.type === 'EXPORT' && (
+                      <button
+                        onClick={handleDownloadExport}
+                        className="btn-secondary !py-1 !px-2.5 !text-xs inline-flex items-center gap-1"
+                      >
+                        <span className="material-symbols-outlined text-sm">download</span>
+                        Download JSON
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>

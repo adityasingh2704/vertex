@@ -63,9 +63,10 @@ export default function TenantsPage() {
       const resObj = response.data;
       let list: any[] = [];
       if (Array.isArray(resObj)) list = resObj;
-      else if (Array.isArray(resObj?.data)) list = resObj.data;
+      else if (Array.isArray(resObj?.data?.data)) list = resObj.data.data;
       else if (Array.isArray(resObj?.data?.items)) list = resObj.data.items;
       else if (Array.isArray(resObj?.data?.tenants)) list = resObj.data.tenants;
+      else if (Array.isArray(resObj?.data)) list = resObj.data;
       else if (Array.isArray(resObj?.items)) list = resObj.items;
       else if (Array.isArray(resObj?.tenants)) list = resObj.tenants;
 

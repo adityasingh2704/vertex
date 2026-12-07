@@ -2,7 +2,8 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { clsx } from 'clsx';
-import { userApi } from '@/lib/api';
+import { userApi, extractList } from '@/lib/api';
+import { useAuthStore } from '@/stores/authStore';
 import { useToastStore } from '@/components/ui/Toast';
 import Modal from '@/components/ui/Modal';
 import { TableSkeleton } from '@/components/ui/LoadingSkeleton';
@@ -29,6 +30,7 @@ const roleConfig: Record<string, { badge: string; label: string }> = {
 
 export default function UsersPage() {
   const { addToast } = useToastStore();
+  const { user: currentUser } = useAuthStore();
   const [users, setUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -111,9 +113,9 @@ export default function UsersPage() {
           return;
         }
 
-        let tenantId = 'platform-global';
+        let tenantId = currentUser?.tenantId || 'platform-global';
         try {
-          const token = localStorage.getItem('accessToken');
+          const token = localStorage.getItem('xe_access_token');
           if (token) {
             const base64Url = token.split('.')[1];
             const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
@@ -140,26 +142,20 @@ export default function UsersPage() {
     setIsLoading(true);
     try {
       const params: Record<string, unknown> = { page, limit: 20 };
+      if (currentUser?.tenantId && currentUser.role !== 'PLATFORM_ADMIN') {
+        params.tenantId = currentUser.tenantId;
+      }
       if (searchQuery) params.search = searchQuery;
       if (roleFilter !== 'All') params.role = roleFilter;
 
       const response = await userApi.list(params);
-      const resObj = response.data;
-      let list: any[] = [];
-      if (Array.isArray(resObj)) list = resObj;
-      else if (Array.isArray(resObj?.data)) list = resObj.data;
-      else if (Array.isArray(resObj?.data?.items)) list = resObj.data.items;
-      else if (Array.isArray(resObj?.data?.users)) list = resObj.data.users;
-      else if (Array.isArray(resObj?.items)) list = resObj.items;
-      else if (Array.isArray(resObj?.users)) list = resObj.users;
-
-      setUsers(list);
+      setUsers(extractList(response.data));
     } catch {
       setUsers([]);
     } finally {
       setIsLoading(false);
     }
-  }, [page, searchQuery, roleFilter]);
+  }, [page, searchQuery, roleFilter, currentUser?.tenantId, currentUser?.role]);
 
   useEffect(() => {
     fetchUsers();
@@ -172,7 +168,10 @@ export default function UsersPage() {
     }
     setInviteLoading(true);
     try {
-      await userApi.invite(inviteForm);
+      await userApi.invite({
+        tenantId: currentUser?.tenantId,
+        users: [inviteForm],
+      });
       addToast(`Invitation sent to ${inviteForm.email}`, 'success');
       setInviteOpen(false);
       setInviteForm({ email: '', firstName: '', lastName: '', role: 'TEACHER' });

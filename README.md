@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎓 VERTEX
+# 🎓 Xe-Recruiters
 ### *Enterprise-Grade AI-Proctored Examination & Coding Assessment Platform*
 
 [![Turborepo](https://img.shields.io/badge/Monorepo-Turborepo-ef4444?style=for-the-badge&logo=turborepo)](https://turbo.build/)
@@ -18,7 +18,7 @@
 
 ## 📌 Executive Summary
 
-**VERTEX** is an enterprise-ready, multi-tenant examination and technical assessment platform. Built on a distributed microservices architecture managed via **Turborepo**, the system delivers automated real-time AI proctoring, live human proctor supervision, interactive code compilation (via Judge0 CE), automated grading pipelines, dynamic PDF certification, and complete administrative governance.
+**Xe-Recruiters** is an enterprise-ready, multi-tenant examination and technical assessment platform. Built on a distributed microservices architecture managed via **Turborepo**, the system delivers automated real-time AI proctoring, live human proctor supervision, interactive code compilation (via Judge0 CE), automated grading pipelines, dynamic PDF certification, and complete administrative governance.
 
 ---
 
@@ -129,8 +129,8 @@ graph TD
 
 #### 1. Clone Repository & Navigate to Project
 ```bash
-git clone https://github.com/adityasingh2704/vertex.git
-cd vertex
+git clone https://gitlab.com/xebia-exam-platform/group-c/design.git
+cd design/xebia-exam-platform
 ```
 
 #### 2. Install Monorepo Dependencies
@@ -174,8 +174,8 @@ If Docker is not running or available on your system, follow these steps to run 
 
 #### 1. Clone Repository & Navigate to Project
 ```bash
-git clone https://github.com/adityasingh2704/vertex.git
-cd vertex
+git clone https://gitlab.com/xebia-exam-platform/group-c/design.git
+cd design/xebia-exam-platform
 ```
 
 #### 2. Install Monorepo Dependencies
@@ -281,4 +281,4 @@ npm run dev
 
 ## 📄 License
 
-Copyright © 2026 Vertex Assessment Platform. All rights reserved.
+Copyright © 2024 Xe-Recruiters. All rights reserved.

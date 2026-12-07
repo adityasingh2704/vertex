@@ -4,6 +4,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Logger,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
@@ -42,12 +43,23 @@ const PASSWORD_RESET_TOKEN_EXPIRY_HOURS = 24;
  * that can be replaced with an HTTP call to the User Service.
  */
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleDestroy {
   private readonly logger = new Logger(AuthService.name);
   private readonly jwtSecret: string;
   private readonly jwtRefreshSecret: string;
   private readonly jwtExpiration: string;
   private readonly jwtRefreshExpiration: string;
+  private userPrismaClient: any = null;
+  private tenantPrismaClient: any = null;
+
+  async onModuleDestroy() {
+    if (this.userPrismaClient) {
+      await this.userPrismaClient.$disconnect().catch(() => {});
+    }
+    if (this.tenantPrismaClient) {
+      await this.tenantPrismaClient.$disconnect().catch(() => {});
+    }
+  }
 
   constructor(
     private prisma: PrismaService,
@@ -77,7 +89,7 @@ export class AuthService {
 
       // 1. Resolve tenant parameters and dynamic security rules
       if (upperRole === 'PLATFORM_ADMIN') {
-        resolvedTenantId = 'platform_admin';
+        throw new UnauthorizedException('Self-registration as PLATFORM_ADMIN is not permitted');
       } else if (upperRole === 'TENANT_ADMIN') {
         if (!tenantName || !tenantSlug) {
           throw new BadRequestException('tenantName and tenantSlug are required for TENANT_ADMIN registration');
@@ -173,20 +185,6 @@ export class AuthService {
         });
 
         resolvedTenantId = newTenant.id;
-      } else {
-        if (!tenantSlug) {
-          throw new BadRequestException('tenantSlug is required for registration');
-        }
-
-        const tenant = await tenantPrisma.tenant.findUnique({
-          where: { slug: tenantSlug },
-        });
-
-        if (!tenant) {
-          throw new BadRequestException('Tenant not found with slug: ' + tenantSlug);
-        }
-
-        resolvedTenantId = tenant.id;
       }
 
       const existingUser = await userPrisma.user.findFirst({
@@ -227,8 +225,7 @@ export class AuthService {
         },
       });
     } finally {
-      await userPrisma.$disconnect();
-      await tenantPrisma.$disconnect();
+      // Connections are pooled and reused across requests
     }
   }
 
@@ -241,7 +238,7 @@ export class AuthService {
     ipAddress: string,
     userAgent: string,
   ) {
-    const { email, password } = credentials;
+    const { email, password, tenantSlug } = credentials;
 
     // Check account lockout
     const lockout = await this.prisma.accountLockout.findUnique({ where: { email } });
@@ -254,14 +251,13 @@ export class AuthService {
       });
     }
 
-    const user = await this.verifyCredentials(email, password);
+    const user = await this.verifyCredentials(email, password, tenantSlug);
 
     if (!user) {
       let resolvedTenantId: string | null = null;
       try {
         const userPrisma = this.getUserPrismaClient();
         const dbUser = await userPrisma.user.findFirst({ where: { email } });
-        await userPrisma.$disconnect();
         if (dbUser) resolvedTenantId = dbUser.tenantId;
       } catch (err) {
         this.logger.error(`Error looking up user tenant for failed login: ${err.message}`);
@@ -438,7 +434,7 @@ export class AuthService {
     // Always return success to prevent email enumeration
     return successResponse({
       message: 'If the email exists, a password reset link has been sent',
-      devToken: activeToken,
+      ...(process.env.NODE_ENV !== 'production' ? { devToken: activeToken } : {}),
     });
   }
 
@@ -469,17 +465,13 @@ export class AuthService {
 
     // Update password in User Service DB
     const userPrisma = this.getUserPrismaClient();
-    try {
-      await userPrisma.user.update({
-        where: { id: resetRecord.userId },
-        data: {
-          passwordHash: hashedPassword,
-          requiresPasswordReset: false,
-        },
-      });
-    } finally {
-      await userPrisma.$disconnect();
-    }
+    await userPrisma.user.update({
+      where: { id: resetRecord.userId },
+      data: {
+        passwordHash: hashedPassword,
+        requiresPasswordReset: false,
+      },
+    });
 
     this.logger.log(`Password reset confirmed for user ${resetRecord.userId}`);
 
@@ -549,7 +541,7 @@ export class AuthService {
         },
       });
     } finally {
-      await userPrisma.$disconnect();
+      // Connection is pooled
     }
 
     this.logger.log(`First login password reset for user ${decoded.sub}`);
@@ -575,8 +567,8 @@ export class AuthService {
       const decoded = verifyToken<JwtPayload>(token, this.jwtSecret);
       let firstName: string | undefined;
       let lastName: string | undefined;
+      const userPrisma = this.getUserPrismaClient();
       try {
-        const userPrisma = this.getUserPrismaClient();
         const u = await userPrisma.user.findUnique({
           where: { id: decoded.sub },
           select: { firstName: true, lastName: true },
@@ -646,7 +638,6 @@ export class AuthService {
         const policy = await tenantPrisma.securityPolicy.findUnique({
           where: { tenantId }
         });
-        await tenantPrisma.$disconnect();
         if (policy) {
           threshold = policy.lockoutThreshold ?? 5;
           durationMinutes = policy.lockoutDuration ?? 15;
@@ -721,42 +712,49 @@ export class AuthService {
   }
 
   private getUserPrismaClient() {
-    const userClientPath = this.getClientPath('user-service', 'user');
-    const { PrismaClient } = require(userClientPath);
-    const dbUrl =
-      this.config.get('USER_DATABASE_URL') ||
-      this.config.get('AUTH_DATABASE_URL') ||
-      this.config.get('DATABASE_URL');
-    return new PrismaClient({
-      datasources: {
-        db: {
-          url: dbUrl,
+    if (!this.userPrismaClient) {
+      const userClientPath = this.getClientPath('user-service', 'user');
+      const { PrismaClient } = require(userClientPath);
+      const dbUrl =
+        this.config.get('USER_DATABASE_URL') ||
+        this.config.get('AUTH_DATABASE_URL') ||
+        this.config.get('DATABASE_URL');
+      this.userPrismaClient = new PrismaClient({
+        datasources: {
+          db: {
+            url: dbUrl,
+          },
         },
-      },
-      log: [],
-    });
+        log: [],
+      });
+    }
+    return this.userPrismaClient;
   }
 
   private getTenantPrismaClient() {
-    const tenantClientPath = this.getClientPath('tenant-service', 'tenant');
-    const { PrismaClient } = require(tenantClientPath);
-    const dbUrl =
-      this.config.get('TENANT_DATABASE_URL') ||
-      this.config.get('AUTH_DATABASE_URL') ||
-      this.config.get('DATABASE_URL');
-    return new PrismaClient({
-      datasources: {
-        db: {
-          url: dbUrl,
+    if (!this.tenantPrismaClient) {
+      const tenantClientPath = this.getClientPath('tenant-service', 'tenant');
+      const { PrismaClient } = require(tenantClientPath);
+      const dbUrl =
+        this.config.get('TENANT_DATABASE_URL') ||
+        this.config.get('AUTH_DATABASE_URL') ||
+        this.config.get('DATABASE_URL');
+      this.tenantPrismaClient = new PrismaClient({
+        datasources: {
+          db: {
+            url: dbUrl,
+          },
         },
-      },
-      log: [],
-    });
+        log: [],
+      });
+    }
+    return this.tenantPrismaClient;
   }
 
   private async verifyCredentials(
     email: string,
     password: string,
+    tenantSlug?: string,
   ): Promise<{
     id: string;
     email: string;
@@ -767,12 +765,30 @@ export class AuthService {
     requiresPasswordReset: boolean;
   } | null> {
     try {
+      let filterTenantId: string | undefined;
+      if (tenantSlug && tenantSlug.trim()) {
+        const tenantPrisma = this.getTenantPrismaClient();
+        try {
+          const tenant = await tenantPrisma.tenant.findUnique({
+            where: { slug: tenantSlug.trim() },
+            select: { id: true },
+          });
+          if (!tenant) return null;
+          filterTenantId = tenant.id;
+        } catch {
+          return null;
+        }
+      }
+
       const userPrisma = this.getUserPrismaClient();
-      const users = await userPrisma.user.findMany({
-        where: { email, isActive: true },
+      const users: any[] = await userPrisma.user.findMany({
+        where: {
+          email,
+          isActive: true,
+          ...(filterTenantId ? { tenantId: filterTenantId } : {}),
+        },
         orderBy: { createdAt: 'desc' },
       });
-      await userPrisma.$disconnect();
       if (!users || users.length === 0) return null;
       const bcrypt = require('bcryptjs');
       for (const user of users) {
@@ -799,9 +815,7 @@ export class AuthService {
   private async getUserById(userId: string) {
     try {
       const userPrisma = this.getUserPrismaClient();
-      const user = await userPrisma.user.findUnique({ where: { id: userId } });
-      await userPrisma.$disconnect();
-      return user;
+      return await userPrisma.user.findUnique({ where: { id: userId } });
     } catch {
       return null;
     }
@@ -810,9 +824,7 @@ export class AuthService {
   private async getUserByEmail(email: string) {
     try {
       const userPrisma = this.getUserPrismaClient();
-      const user = await userPrisma.user.findFirst({ where: { email } });
-      await userPrisma.$disconnect();
-      return user;
+      return await userPrisma.user.findFirst({ where: { email } });
     } catch {
       return null;
     }

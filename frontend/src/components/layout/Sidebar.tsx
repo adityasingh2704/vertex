@@ -47,7 +47,7 @@ const navigation: NavGroup[] = [
   {
     title: 'Monitoring',
     items: [
-      { label: 'Live Proctoring', href: '/dashboard/proctoring', icon: 'videocam', roles: ['PROCTOR'] },
+      { label: 'Live Proctoring', href: '/dashboard/proctoring', icon: 'videocam', roles: ['PROCTOR', 'TENANT_ADMIN', 'PLATFORM_ADMIN'] },
       { label: 'Incidents', href: '/dashboard/incidents', icon: 'warning', roles: ['TEACHER', 'PROCTOR'] },
     ],
   },
@@ -89,8 +89,8 @@ export default function Sidebar() {
 
   const handleLogout = async () => {
     close();
-    window.location.href = '/login';
     await logout();
+    router.replace('/login');
   };
 
   // Filter nav items by role

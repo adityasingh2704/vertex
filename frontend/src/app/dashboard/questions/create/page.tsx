@@ -29,6 +29,7 @@ export default function CreateQuestionPage() {
 
   // Programming specific states
   const [programmingLanguage, setProgrammingLanguage] = useState('71'); // Default Python (71)
+  const [trueFalseAnswer, setTrueFalseAnswer] = useState<'True' | 'False'>('True');
   const [templateCode, setTemplateCode] = useState('');
   const [solutionCode, setSolutionCode] = useState('');
   const [testCases, setTestCases] = useState<Array<{ input: string; expected_output: string }>>([
@@ -88,8 +89,8 @@ export default function CreateQuestionPage() {
         payload.options = options.filter(o => o.text.trim().length > 0);
       } else if (type === 'TRUE_FALSE') {
         payload.options = [
-          { text: 'True', isCorrect: options[0]?.isCorrect ?? true },
-          { text: 'False', isCorrect: options[1]?.isCorrect ?? false },
+          { text: 'True', isCorrect: trueFalseAnswer === 'True' },
+          { text: 'False', isCorrect: trueFalseAnswer === 'False' },
         ];
       } else if (type === 'PROGRAMMING') {
         payload.programmingLanguage = programmingLanguage;
@@ -208,6 +209,35 @@ export default function CreateQuestionPage() {
             required
           />
         </div>
+
+        {/* True / False Answer Selector */}
+        {type === 'TRUE_FALSE' && (
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold text-text-primary">Correct Answer</h3>
+            <div className="grid grid-cols-2 gap-3">
+              {(['True', 'False'] as const).map((val) => (
+                <label
+                  key={val}
+                  className={clsx(
+                    'flex items-center gap-3 p-3.5 border rounded-xl cursor-pointer transition-all',
+                    trueFalseAnswer === val
+                      ? 'border-emerald/40 bg-emerald/10 text-emerald font-semibold'
+                      : 'border-white/5 bg-white/5 text-text-secondary',
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="tf-correct"
+                    checked={trueFalseAnswer === val}
+                    onChange={() => setTrueFalseAnswer(val)}
+                    className="w-4 h-4 text-emerald border-border focus:ring-emerald"
+                  />
+                  <span className="text-sm">{val}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Options Section (only MCQ / MRQ) */}
         {(type === 'MCQ' || type === 'MRQ') && (

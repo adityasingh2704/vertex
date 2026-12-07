@@ -4,11 +4,18 @@ import {
   Injectable,
   UnauthorizedException,
   ForbiddenException,
+  SetMetadata,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import * as jwt from 'jsonwebtoken';
+
+export const ROLES_KEY = 'roles';
+export const Roles = (...roles: string[]) => SetMetadata(ROLES_KEY, roles);
 
 @Injectable()
 export class AuthGuard implements CanActivate {
+  constructor(private readonly reflector?: Reflector) { }
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
     const authHeader = request.headers.authorization;
@@ -41,9 +48,13 @@ export class AuthGuard implements CanActivate {
       request.user = decoded;
 
       // STRICT TENANT ISOLATION
-      // Extract tenant ID from query parameters, path params, or request body
+      // Extract tenant ID from query parameters, path params (excluding sub-resource item IDs), or request body
+      const isSubResourceById = path.includes('/api-keys/') || path.includes('/webhooks/');
       const requestedTenantId =
-        request.query.tenantId || request.params.tenantId || request.params.id || request.body.tenantId;
+        request.query?.tenantId ||
+        request.params?.tenantId ||
+        (!isSubResourceById ? request.params?.id : undefined) ||
+        request.body?.tenantId;
 
       if (requestedTenantId && decoded.role !== 'PLATFORM_ADMIN') {
         if (decoded.tenantId !== requestedTenantId) {
@@ -52,7 +63,30 @@ export class AuthGuard implements CanActivate {
       }
 
       // Enforce strict Role-Based Access Control (RBAC)
-      if (path.includes('/tenants') && !path.includes('/branding') && !path.includes('/settings') && !path.includes('/audit-logs') && !path.includes('/smtp') && !path.includes('/security-policy') && !path.includes('/webhooks') && !path.includes('/api-keys')) {
+      const requiredRoles =
+        this.reflector?.getAllAndOverride<string[]>(ROLES_KEY, [
+          context.getHandler(),
+          context.getClass(),
+        ]) ||
+        Reflect.getMetadata(ROLES_KEY, context.getHandler()) ||
+        Reflect.getMetadata(ROLES_KEY, context.getClass());
+      if (requiredRoles && requiredRoles.length > 0) {
+        if (!requiredRoles.includes(decoded.role)) {
+          throw new ForbiddenException('Access denied: Insufficient role permissions');
+        }
+      }
+
+      if (
+        path.includes('/tenants') &&
+        !path.includes('/tenants/current') &&
+        !path.includes('/branding') &&
+        !path.includes('/settings') &&
+        !path.includes('/audit-logs') &&
+        !path.includes('/smtp') &&
+        !path.includes('/security-policy') &&
+        !path.includes('/webhooks') &&
+        !path.includes('/api-keys')
+      ) {
         const isSelfTenantAccess = decoded.role === 'TENANT_ADMIN' && decoded.tenantId === requestedTenantId;
         if (decoded.role !== 'PLATFORM_ADMIN' && !isSelfTenantAccess) {
           throw new ForbiddenException('Access denied: Platform Administrator privileges required');

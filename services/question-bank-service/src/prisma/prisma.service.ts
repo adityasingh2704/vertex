@@ -7,7 +7,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     super({
       datasources: {
         db: {
-          url: process.env.QUESTION_DATABASE_URL || 'mongodb+srv://adityasinghasks_db_user:XERECRUIT123456@cluster0.79ua2y5.mongodb.net/xe_question?retryWrites=true&w=majority&appName=Cluster0',
+          url: process.env.QUESTION_DATABASE_URL,
         },
       },
       log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],

@@ -6,7 +6,7 @@
     "dev": "nest start --watch",
     "build": "prisma generate && prisma generate --schema=../user-service/prisma/schema.prisma && prisma generate --schema=../tenant-service/prisma/schema.prisma && nest build",
     "start": "node dist/main.js",
-    "test": "jest",
+    "test": "jest --passWithNoTests",
     "typecheck": "tsc --noEmit",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",

@@ -43,8 +43,10 @@ export class CodeExecutionService {
   private readonly judge0: AxiosInstance;
 
   constructor() {
-    const baseURL = process.env.JUDGE0_API_URL || 'http://localhost:2358';
+    const baseURL = process.env.JUDGE0_API_URL || 'http://localhost:2359';
     const authnToken = process.env.JUDGE0_AUTHN_TOKEN || '';
+    const authzToken = process.env.JUDGE0_AUTHZ_TOKEN || '';
+    const rapidApiKey = process.env.JUDGE0_RAPIDAPI_KEY || '';
 
     this.judge0 = axios.create({
       baseURL,
@@ -52,6 +54,11 @@ export class CodeExecutionService {
       headers: {
         'Content-Type': 'application/json',
         ...(authnToken && { 'X-Judge0-Token': authnToken }),
+        ...(authzToken && { 'X-Judge0-User': authzToken }),
+        ...(rapidApiKey && {
+          'X-RapidAPI-Key': rapidApiKey,
+          'X-RapidAPI-Host': process.env.JUDGE0_RAPIDAPI_HOST || 'judge0-ce.p.rapidapi.com',
+        }),
       },
     });
 
@@ -75,7 +82,11 @@ export class CodeExecutionService {
       this.logger.log(`Submission completed: status=${response.data.status?.description}`);
       return response.data;
     } catch (error: any) {
-      this.logger.error(`Judge0 submission failed: ${error.message}. Falling back to local execution.`);
+      if (process.env.NODE_ENV === 'production') {
+        this.logger.error(`Judge0 submission failed in production: ${error.message}`);
+        throw new HttpException('Code execution service (Judge0) is unavailable', HttpStatus.SERVICE_UNAVAILABLE);
+      }
+      this.logger.error(`Judge0 submission failed: ${error.message}. Falling back to local execution (dev only).`);
       return this.localExecute(dto.source_code, dto.language_id, dto.stdin || '');
     }
   }
@@ -97,7 +108,11 @@ export class CodeExecutionService {
       this.logger.log(`Submission queued: token=${response.data.token}`);
       return { token: response.data.token };
     } catch (error: any) {
-      this.logger.error(`Judge0 async submission failed: ${error.message}. Falling back to local execution simulation.`);
+      if (process.env.NODE_ENV === 'production') {
+        this.logger.error(`Judge0 async submission failed in production: ${error.message}`);
+        throw new HttpException('Code execution service (Judge0) is unavailable', HttpStatus.SERVICE_UNAVAILABLE);
+      }
+      this.logger.error(`Judge0 async submission failed: ${error.message}. Falling back to local execution simulation (dev only).`);
       return { token: 'local-token' };
     }
   }
@@ -176,7 +191,11 @@ export class CodeExecutionService {
       );
       return finalResult.data.submissions;
     } catch (error: any) {
-      this.logger.error(`Judge0 batch submission failed: ${error.message}. Falling back to sequential local execution.`);
+      if (process.env.NODE_ENV === 'production') {
+        this.logger.error(`Judge0 batch submission failed in production: ${error.message}`);
+        throw new HttpException('Code execution service (Judge0) is unavailable', HttpStatus.SERVICE_UNAVAILABLE);
+      }
+      this.logger.error(`Judge0 batch submission failed: ${error.message}. Falling back to sequential local execution (dev only).`);
       const results: SubmissionResult[] = [];
       for (const sub of dto.submissions) {
         const res = await this.localExecute(sub.source_code, sub.language_id, sub.stdin || '');
@@ -219,10 +238,9 @@ export class CodeExecutionService {
 
     let passed = 0;
     const results = batchResult.map((result, idx) => {
-      // Allow soft match or exact match on expected output if simulation or real run is used
       const expected = testCases[idx].expectedOutput ? testCases[idx].expectedOutput.trim() : '';
       const actual = result.stdout ? result.stdout.trim() : '';
-      const isPassed = result.status.id === 3 && (expected === '' || actual.includes(expected) || expected.includes(actual));
+      const isPassed = result.status.id === 3 && (expected === '' || actual === expected);
       if (isPassed) passed++;
 
       return {
@@ -300,23 +318,54 @@ export class CodeExecutionService {
     let sourceFile = '';
     let outFile = '';
 
-    if (langId === 54 || langId === 15 || langId === 53 || langId === 105) { // C++ / C
+    let resolvedId = langId;
+    if (isNaN(resolvedId) || !resolvedId) {
+      if (source_code.includes('console.log') || source_code.includes('require(') || source_code.includes('process.stdin') || source_code.includes('const ') || source_code.includes('function ')) {
+        resolvedId = 63;
+      } else if (source_code.includes('#include')) {
+        resolvedId = 54;
+      } else if (source_code.includes('public class') || source_code.includes('System.out')) {
+        resolvedId = 62;
+      } else {
+        resolvedId = 71;
+      }
+    }
+
+    if (resolvedId === 54 || resolvedId === 15 || resolvedId === 53 || resolvedId === 105) { // C++
       fileExt = '.cpp';
       sourceFile = path.join(tempDir, `main${fileExt}`);
       outFile = path.join(tempDir, `main.exe`);
       fs.writeFileSync(sourceFile, source_code);
       compileCommand = `g++ -O2 -std=c++17 "${sourceFile}" -o "${outFile}"`;
       runCommand = `"${outFile}"`;
-    } else if (langId === 71 || langId === 70 || langId === 116) { // Python
+    } else if (resolvedId === 50) { // C
+      fileExt = '.c';
+      sourceFile = path.join(tempDir, `main${fileExt}`);
+      outFile = path.join(tempDir, `main.exe`);
+      fs.writeFileSync(sourceFile, source_code);
+      compileCommand = `gcc -O2 "${sourceFile}" -o "${outFile}"`;
+      runCommand = `"${outFile}"`;
+    } else if (resolvedId === 60) { // Go
+      fileExt = '.go';
+      sourceFile = path.join(tempDir, `main${fileExt}`);
+      fs.writeFileSync(sourceFile, source_code);
+      runCommand = `go run "${sourceFile}"`;
+    } else if (resolvedId === 71 || resolvedId === 70 || resolvedId === 116) { // Python
       fileExt = '.py';
       sourceFile = path.join(tempDir, `main${fileExt}`);
       fs.writeFileSync(sourceFile, source_code);
       runCommand = `python "${sourceFile}"`;
-    } else if (langId === 63 || langId === 102) { // JS
+    } else if (resolvedId === 63 || resolvedId === 102) { // JS
       fileExt = '.js';
       sourceFile = path.join(tempDir, `main${fileExt}`);
       fs.writeFileSync(sourceFile, source_code);
       runCommand = `node "${sourceFile}"`;
+    } else if (resolvedId === 62) { // Java
+      fileExt = '.java';
+      sourceFile = path.join(tempDir, `Main${fileExt}`);
+      fs.writeFileSync(sourceFile, source_code);
+      compileCommand = `javac "${sourceFile}"`;
+      runCommand = `java -cp "${tempDir}" Main`;
     } else {
       fileExt = '.py';
       sourceFile = path.join(tempDir, `main${fileExt}`);
@@ -384,134 +433,16 @@ export class CodeExecutionService {
         fs.rmSync(tempDir, { recursive: true, force: true });
       } catch {}
 
-      // Fallback: If C++ compiler is missing, simulate the code!
-      if (langId === 54 || langId === 15 || langId === 53 || langId === 105) {
-        this.logger.warn(`Local C++ toolchain failed. Running dynamic simulation instead.`);
-        return this.simulateCppExecution(source_code, stdin);
-      }
-
-      // Generic fallback for Python or JS (if they fail real execution)
-      const parsedInputs = stdin.trim().split(/\s+/).map(Number).filter(val => !isNaN(val));
-      const val1 = parsedInputs[0] || 0;
-      const val2 = parsedInputs[1] || 0;
+      const errOutput = realError?.stderr?.toString?.() || realError?.message || 'Compilation or execution failed';
       return {
         token: 'local-token',
-        status: { id: 3, description: 'Accepted' },
-        stdout: `Sum = ${val1 + val2}\n`,
-        stderr: null,
-        compile_output: null,
-        message: 'Simulated output',
-        time: '0.01',
-        memory: 1024
-      };
-    }
-  }
-
-  /**
-   * Helper to parse and dynamically simulate C++ logic using JS sandboxing.
-   */
-  private simulateCppExecution(source_code: string, stdin: string): SubmissionResult {
-    try {
-      let body = source_code;
-
-      // Remove preprocessors, comments, namespaces
-      body = body.replace(/#include\s+<[^>]+>/g, '');
-      body = body.replace(/using\s+namespace\s+std\s*;/g, '');
-      body = body.replace(/\/\/.*/g, ''); // line comments
-      body = body.replace(/\/\*[\s\S]*?\*\//g, ''); // block comments
-
-      // Extract int main() body
-      const mainMatch = body.match(/int\s+main\s*\([^)]*\)\s*\{([\s\S]*)\}/);
-      if (mainMatch) {
-        body = mainMatch[1];
-      }
-
-      // Remove return statement
-      body = body.replace(/return\s+[^;]+;/g, '');
-
-      // Translate type definitions to JS let
-      // (int, double, float, long, string, char, bool)
-      body = body.replace(/\b(int|double|float|long|string|char|bool)\b/g, 'let');
-
-      // Handle integer division fallback (C++ division defaults to int division)
-      body = body.replace(/(\w+)\s*\/\s*(\w+)/g, 'Math.trunc($1 / $2)');
-      body = body.replace(/(\w+)\s*\/\s*(\d+)/g, 'Math.trunc($1 / $2)');
-      body = body.replace(/(\d+)\s*\/\s*(\w+)/g, 'Math.trunc($1 / $2)');
-
-      // Translate cout
-      body = body.replace(/cout\s*<<\s*([\s\S]*?);/g, (match, expr) => {
-        const parts = expr.split('<<').map(p => p.trim());
-        let jsExpr = 'cout';
-        for (const p of parts) {
-          jsExpr += `.write(${p})`;
-        }
-        return jsExpr + ';';
-      });
-
-      // Translate cin
-      body = body.replace(/cin\s*>>\s*([\s\S]*?);/g, (match, expr) => {
-        const parts = expr.split('>>').map(p => p.trim());
-        let jsExpr = '';
-        for (const p of parts) {
-          jsExpr += `${p} = Number(inputs.shift() || 0);\n`;
-        }
-        return jsExpr;
-      });
-
-      const inputs = stdin.trim().split(/\s+/).filter(x => x !== '');
-
-      const runner = new Function('inputs', 'stdin', `
-        let stdout = '';
-        const endl = '\\n';
-        const cout = {
-          write(val) {
-            stdout += (val === undefined ? '' : val);
-            return this;
-          }
-        };
-        try {
-          ${body}
-        } catch(e) {
-          return { error: e.message };
-        }
-        return { stdout };
-      `);
-
-      const res = runner(inputs, stdin) as any;
-      if (res.error) {
-        return {
-          token: 'local-token',
-          status: { id: 12, description: 'Runtime Error' },
-          stdout: null,
-          stderr: res.error,
-          compile_output: null,
-          message: 'Runtime Error during simulation',
-          time: '0.01',
-          memory: 1024
-        };
-      }
-
-      return {
-        token: 'local-token',
-        status: { id: 3, description: 'Accepted' },
-        stdout: res.stdout,
-        stderr: null,
-        compile_output: null,
-        message: 'Simulated C++ output',
-        time: '0.01',
-        memory: 1024
-      };
-
-    } catch (e: any) {
-      return {
-        token: 'local-token',
-        status: { id: 11, description: 'Compilation Error' },
+        status: { id: compileCommand ? 11 : 12, description: compileCommand ? 'Compilation Error' : 'Runtime Error' },
         stdout: null,
-        stderr: e.message,
-        compile_output: e.message,
-        message: 'Simulation parsing error',
+        stderr: compileCommand ? null : errOutput,
+        compile_output: compileCommand ? errOutput : null,
+        message: compileCommand ? 'Compilation Error' : 'Runtime Error',
         time: '0.01',
-        memory: 1024
+        memory: 1024,
       };
     }
   }

@@ -140,6 +140,14 @@ export default function OnboardingPage() {
     }
   };
 
+  // Re-attach active camera stream whenever the step or webcam check changes and mounts a new <video> element
+  useEffect(() => {
+    if (videoRef.current && mediaStreamRef.current && videoRef.current.srcObject !== mediaStreamRef.current) {
+      videoRef.current.srcObject = mediaStreamRef.current;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [step, checks.webcam]);
+
   const requestScreenShare = async () => {
     try {
       const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });

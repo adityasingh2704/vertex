@@ -181,15 +181,15 @@ export default function CandidatesPage() {
                     return;
                   }
 
-                  let tenantId = 'platform-global';
+                  let resolvedTenantId = tenantId || 'platform-global';
                   try {
-                    const token = localStorage.getItem('accessToken');
+                    const token = localStorage.getItem('xe_access_token');
                     if (token) {
                       const base64Url = token.split('.')[1];
                       const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
                       const payload = JSON.parse(window.atob(base64));
                       if (payload.tenantId) {
-                        tenantId = payload.tenantId;
+                        resolvedTenantId = payload.tenantId;
                       }
                     }
                   } catch {
@@ -204,7 +204,7 @@ export default function CandidatesPage() {
                       await userApi.create({
                         ...candidateData,
                         password: 'Candidate@123',
-                        tenantId: tenantId !== 'platform-global' ? tenantId : undefined,
+                        tenantId: resolvedTenantId !== 'platform-global' ? resolvedTenantId : undefined,
                         role: 'CANDIDATE'
                       });
                       createdCount++;

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { examApi } from '@/lib/api';
 import { useToastStore } from '@/components/ui/Toast';
 
@@ -57,6 +57,24 @@ export default function ProctoringConfigModal({
   const [sensitivityTerminationLimit, setSensitivityTerminationLimit] = useState<number>(
     exam?.sensitivityTerminationLimit ?? 30
   );
+
+  useEffect(() => {
+    if (!exam) return;
+    setProctoringMode(exam.proctoringMode || 'AI_ONLY');
+    setRecordingConfig(exam.recordingConfig || 'WEBCAM_ONLY');
+    setSelectedFlags(
+      exam.proctoringFlags || [
+        'MULTIPLE_FACES',
+        'NO_FACE',
+        'TAB_SWITCH',
+        'AUDIO_DETECTED',
+        'CAMERA_DISCONNECTED',
+      ]
+    );
+    setSensitivityNotifyLimit(exam.sensitivityNotifyLimit ?? 70);
+    setSensitivityWarningLimit(exam.sensitivityWarningLimit ?? 50);
+    setSensitivityTerminationLimit(exam.sensitivityTerminationLimit ?? 30);
+  }, [exam, isOpen]);
 
   if (!isOpen) return null;
 

@@ -5,6 +5,20 @@ import {
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { CodeExecutionService, SubmissionResult, Language } from './code-execution.service';
 
+function resolveLangId(language_id?: any, language?: string): number {
+  if (language_id !== undefined && language_id !== null && !isNaN(Number(language_id))) {
+    return Number(language_id);
+  }
+  const lang = (language || String(language_id || '')).toLowerCase();
+  if (lang.includes('js') || lang.includes('javascript') || lang.includes('node')) return 63;
+  if (lang.includes('py')) return 71;
+  if (lang.includes('cpp') || lang.includes('c++')) return 54;
+  if (lang.includes('java')) return 62;
+  if (lang.includes('go')) return 60;
+  if (lang.includes('c')) return 50;
+  return 71; // default Python
+}
+
 @ApiTags('code-execution')
 @Controller('code-execution')
 @ApiBearerAuth()
@@ -16,14 +30,19 @@ export class CodeExecutionController {
   async submit(
     @Body() dto: {
       source_code: string;
-      language_id: number;
+      language_id?: number;
+      language?: string;
       stdin?: string;
       expected_output?: string;
       cpu_time_limit?: number;
       memory_limit?: number;
     },
   ) {
-    const result = await this.codeExecutionService.submitAndWait(dto);
+    const langId = resolveLangId(dto.language_id, dto.language);
+    const result = await this.codeExecutionService.submitAndWait({
+      ...dto,
+      language_id: langId,
+    });
     return {
       success: true,
       data: result,
@@ -36,12 +55,17 @@ export class CodeExecutionController {
   async submitAsync(
     @Body() dto: {
       source_code: string;
-      language_id: number;
+      language_id?: number;
+      language?: string;
       stdin?: string;
       expected_output?: string;
     },
   ) {
-    const result = await this.codeExecutionService.submitAsync(dto);
+    const langId = resolveLangId(dto.language_id, dto.language);
+    const result = await this.codeExecutionService.submitAsync({
+      ...dto,
+      language_id: langId,
+    });
     return {
       success: true,
       data: result,
@@ -65,16 +89,18 @@ export class CodeExecutionController {
   async runTestCases(
     @Body() dto: {
       source_code: string;
-      language_id: number;
-      test_cases: Array<{ input: string; expected_output: string }>;
+      language_id?: number;
+      language?: string;
+      test_cases: Array<{ input: string; expected_output?: string; expectedOutput?: string }>;
     },
   ) {
+    const langId = resolveLangId(dto.language_id, dto.language);
     const result = await this.codeExecutionService.runTestCases(
       dto.source_code,
-      dto.language_id,
+      langId,
       dto.test_cases.map((tc) => ({
         input: tc.input,
-        expectedOutput: tc.expected_output,
+        expectedOutput: tc.expected_output ?? tc.expectedOutput ?? '',
       })),
     );
     return {

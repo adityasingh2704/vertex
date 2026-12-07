@@ -4,6 +4,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { ExamService } from './exam.service';
+import { Roles } from '../guards/auth.guard';
 
 @ApiTags('exams')
 @Controller(['exams', 'api/v1/exams'])
@@ -12,6 +13,7 @@ export class ExamController {
   constructor(private readonly examService: ExamService) {}
 
   @Post()
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Create a new exam' })
   async create(@Body() dto: any) {
     return this.examService.create(dto);
@@ -31,8 +33,8 @@ export class ExamController {
   }
 
   @Get('assignments')
-  @ApiOperation({ summary: 'Get assignments for candidate or tenant' })
-  async getAssignments(
+  @ApiOperation({ summary: 'Get all assignments for candidate or tenant (alias)' })
+  async getAssignmentsAlias(
     @Query('tenantId') tenantId?: string,
     @Query('candidateId') candidateId?: string
   ) {
@@ -46,98 +48,6 @@ export class ExamController {
     @Query('candidateId') candidateId?: string
   ) {
     return this.examService.getAllAssignments(tenantId, candidateId);
-  }
-
-  @Get(':id')
-  @ApiOperation({ summary: 'Get exam by ID with sections' })
-  async findById(@Param('id') id: string) {
-    return this.examService.findById(id);
-  }
-
-  @Put(':id')
-  @ApiOperation({ summary: 'Update exam' })
-  async update(@Param('id') id: string, @Body() dto: any) {
-    return this.examService.update(id, dto);
-  }
-
-  @Post(':id/publish')
-  @ApiOperation({ summary: 'Publish exam (make available to candidates)' })
-  async publish(@Param('id') id: string) {
-    return this.examService.publish(id);
-  }
-
-  @Post(':id/sections')
-  @ApiOperation({ summary: 'Add section to exam' })
-  async addSection(@Param('id') id: string, @Body() dto: any) {
-    return this.examService.addSection(id, dto);
-  }
-
-  @Put(':id/sections/:sectionId')
-  @ApiOperation({ summary: 'Update exam section' })
-  async updateSection(
-    @Param('id') id: string,
-    @Param('sectionId') sectionId: string,
-    @Body() dto: any,
-  ) {
-    return this.examService.updateSection(sectionId, dto);
-  }
-
-  @Post(':id/sections/:sectionId/questions')
-  @ApiOperation({ summary: 'Add questions to section' })
-  async addQuestionsToSection(
-    @Param('id') id: string,
-    @Param('sectionId') sectionId: string,
-    @Body() dto: { questionIds: string[] },
-  ) {
-    return this.examService.addQuestionsToSection(sectionId, dto.questionIds);
-  }
-
-  @Post(':id/assign')
-  @ApiOperation({ summary: 'Assign candidates to exam' })
-  async assignCandidates(@Param('id') id: string, @Body() dto: any) {
-    return this.examService.assignCandidates(id, dto);
-  }
-
-  @Post(':id/submit')
-  @ApiOperation({ summary: 'Submit exam attempt answers' })
-  async submitExam(
-    @Param('id') id: string,
-    @Body() dto: { candidateId: string; answers: string; totalMarks?: number }
-  ) {
-    return this.examService.submitExam(id, dto.candidateId, dto.answers, dto.totalMarks);
-  }
-
-  @Post('assignments/:assignmentId/grade')
-  @ApiOperation({ summary: 'Grade exam assignment response' })
-  async gradeAssignment(
-    @Param('assignmentId') assignmentId: string,
-    @Body() dto: { score: number; status?: string }
-  ) {
-    return this.examService.gradeAssignment(assignmentId, dto.score, dto.status);
-  }
-
-  @Put('assignments/:assignmentId')
-  @ApiOperation({ summary: 'Update candidate exam assignment accommodations' })
-  async updateAssignment(
-    @Param('assignmentId') assignmentId: string,
-    @Body() dto: { timeMultiplier?: number; extraTimeMinutes?: number }
-  ) {
-    return this.examService.updateAssignment(assignmentId, dto);
-  }
-
-  @Get(':id/assignments')
-  @ApiOperation({ summary: 'Get exam assignments' })
-  async getAssignments(@Param('id') id: string) {
-    return this.examService.getAssignments(id);
-  }
-
-  @Post('assignments/:assignmentId/issue-certificate')
-  @ApiOperation({ summary: 'Issue certificate for completed exam' })
-  async issueCertificate(
-    @Param('assignmentId') assignmentId: string,
-    @Body() dto: { candidateName?: string; issuingOrg?: string }
-  ) {
-    return this.examService.issueCertificate(assignmentId, dto.candidateName, dto.issuingOrg);
   }
 
   @Get('certificates/my')
@@ -161,8 +71,117 @@ export class ExamController {
     return this.examService.verifyCertificate(hash);
   }
 
+  @Get('incidents/all')
+  @Roles('PROCTOR', 'TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Get all proctoring incidents' })
+  async getAllIncidents(@Query('tenantId') tenantId: string) {
+    return this.examService.getAllIncidents(tenantId);
+  }
+
+  @Get(':id')
+  @ApiOperation({ summary: 'Get exam by ID with sections' })
+  async findById(@Param('id') id: string) {
+    return this.examService.findById(id);
+  }
+
+  @Put(':id')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Update exam' })
+  async update(@Param('id') id: string, @Body() dto: any) {
+    return this.examService.update(id, dto);
+  }
+
+  @Post(':id/publish')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Publish exam (make available to candidates)' })
+  async publish(@Param('id') id: string) {
+    return this.examService.publish(id);
+  }
+
+  @Post(':id/sections')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Add section to exam' })
+  async addSection(@Param('id') id: string, @Body() dto: any) {
+    return this.examService.addSection(id, dto);
+  }
+
+  @Put(':id/sections/:sectionId')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Update exam section' })
+  async updateSection(
+    @Param('id') id: string,
+    @Param('sectionId') sectionId: string,
+    @Body() dto: any,
+  ) {
+    return this.examService.updateSection(sectionId, dto);
+  }
+
+  @Post(':id/sections/:sectionId/questions')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Add questions to section' })
+  async addQuestionsToSection(
+    @Param('id') id: string,
+    @Param('sectionId') sectionId: string,
+    @Body() dto: { questionIds: string[] },
+  ) {
+    return this.examService.addQuestionsToSection(sectionId, dto.questionIds);
+  }
+
+  @Post(':id/assign')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Assign candidates to exam' })
+  async assignCandidates(@Param('id') id: string, @Body() dto: any) {
+    return this.examService.assignCandidates(id, dto);
+  }
+
+  @Post(':id/submit')
+  @ApiOperation({ summary: 'Submit exam attempt answers' })
+  async submitExam(
+    @Param('id') id: string,
+    @Body() dto: { candidateId: string; answers: string; totalMarks?: number }
+  ) {
+    return this.examService.submitExam(id, dto.candidateId, dto.answers, dto.totalMarks);
+  }
+
+  @Post('assignments/:assignmentId/grade')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Grade exam assignment response' })
+  async gradeAssignment(
+    @Param('assignmentId') assignmentId: string,
+    @Body() dto: { score: number; status?: string }
+  ) {
+    return this.examService.gradeAssignment(assignmentId, dto.score, dto.status);
+  }
+
+  @Put('assignments/:assignmentId')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Update candidate exam assignment accommodations' })
+  async updateAssignment(
+    @Param('assignmentId') assignmentId: string,
+    @Body() dto: { timeMultiplier?: number; extraTimeMinutes?: number }
+  ) {
+    return this.examService.updateAssignment(assignmentId, dto);
+  }
+
+  @Get(':id/assignments')
+  @Roles('TEACHER', 'PROCTOR', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Get exam assignments' })
+  async getAssignments(@Param('id') id: string) {
+    return this.examService.getAssignments(id);
+  }
+
+  @Post('assignments/:assignmentId/issue-certificate')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
+  @ApiOperation({ summary: 'Issue certificate for completed exam' })
+  async issueCertificate(
+    @Param('assignmentId') assignmentId: string,
+    @Body() dto: { candidateName?: string; issuingOrg?: string }
+  ) {
+    return this.examService.issueCertificate(assignmentId, dto.candidateName, dto.issuingOrg);
+  }
+
   @Delete(':id')
-  @HttpCode(HttpStatus.NO_CONTENT)
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Archive exam' })
   async archive(@Param('id') id: string) {
     return this.examService.archive(id);
@@ -178,18 +197,14 @@ export class ExamController {
   }
 
   @Get('assignments/:assignmentId/incidents')
+  @Roles('PROCTOR', 'TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Get proctoring incidents for assignment' })
   async getIncidentsForAssignment(@Param('assignmentId') assignmentId: string) {
     return this.examService.getIncidentsForAssignment(assignmentId);
   }
 
-  @Get('incidents/all')
-  @ApiOperation({ summary: 'Get all proctoring incidents' })
-  async getAllIncidents(@Query('tenantId') tenantId: string) {
-    return this.examService.getAllIncidents(tenantId);
-  }
-
   @Put('incidents/:incidentId/review')
+  @Roles('PROCTOR', 'TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Review proctoring incident' })
   async reviewIncident(
     @Param('incidentId') incidentId: string,
@@ -199,18 +214,21 @@ export class ExamController {
   }
 
   @Get(':id/proctoring/sessions')
+  @Roles('PROCTOR', 'TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Get active proctoring sessions for exam' })
   async getActiveProctoringSessions(@Param('id') id: string) {
     return this.examService.getActiveProctoringSessions(id);
   }
 
   @Get('assignments/:assignmentId/proctor-detail')
+  @Roles('PROCTOR', 'TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Get detailed candidate proctoring session view' })
   async getProctorDetail(@Param('assignmentId') assignmentId: string) {
     return this.examService.getProctorDetail(assignmentId);
   }
 
   @Post('assignments/:assignmentId/warn')
+  @Roles('PROCTOR', 'TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Send text warning to candidate session' })
   async warnAssignment(
     @Param('assignmentId') assignmentId: string,
@@ -220,6 +238,7 @@ export class ExamController {
   }
 
   @Post('assignments/:assignmentId/terminate')
+  @Roles('PROCTOR', 'TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Terminate candidate session with mandatory reason' })
   async terminateAssignment(
     @Param('assignmentId') assignmentId: string,
@@ -229,6 +248,7 @@ export class ExamController {
   }
 
   @Post('incidents/:incidentId/decision')
+  @Roles('PROCTOR', 'TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Process proctor decision for incident with audit log' })
   async reviewIncidentWithAudit(
     @Param('incidentId') incidentId: string,
@@ -238,6 +258,7 @@ export class ExamController {
   }
 
   @Put(':id/proctoring-config')
+  @Roles('TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Update proctoring configuration settings (locks when started)' })
   async updateProctoringConfig(@Param('id') id: string, @Body() dto: any) {
     return this.examService.updateProctoringConfig(id, dto);

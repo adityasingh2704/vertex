@@ -1,13 +1,14 @@
 import {
   Controller, Get, Post, Put, Patch, Delete, Body, Param,
-  HttpCode, HttpStatus, Query,
+  HttpCode, HttpStatus, Query, Req,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { TenantService } from './tenant.service';
 import { CreateTenantDto, UpdateTenantDto, UpdateBrandingDto, UpdateSettingsDto } from './dto';
+import { Roles } from '../guards/auth.guard';
 
 @ApiTags('tenants')
-@Controller(['tenants', 'api/v1/tenants'])
+@Controller('tenants')
 @ApiBearerAuth()
 export class TenantController {
   constructor(private readonly tenantService: TenantService) {}
@@ -31,8 +32,11 @@ export class TenantController {
 
   @Get('current')
   @ApiOperation({ summary: 'Get current tenant details' })
-  async getCurrent() {
-    // Return first available tenant
+  async getCurrent(@Req() req: any) {
+    const tenantId = req.user?.tenantId;
+    if (tenantId) {
+      return this.tenantService.findById(tenantId);
+    }
     return this.tenantService.findAll(1, 1);
   }
 
@@ -55,19 +59,20 @@ export class TenantController {
   }
 
   @Put(':id/branding')
+  @Roles('TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Update tenant branding' })
   async updateBranding(@Param('id') id: string, @Body() dto: UpdateBrandingDto) {
     return this.tenantService.updateBranding(id, dto);
   }
 
   @Put(':id/settings')
+  @Roles('TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Update tenant settings' })
   async updateSettings(@Param('id') id: string, @Body() dto: UpdateSettingsDto) {
     return this.tenantService.updateSettings(id, dto);
   }
 
   @Delete(':id')
-  @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Soft delete a tenant (Platform Admin only)' })
   async delete(@Param('id') id: string) {
     return this.tenantService.softDelete(id);
@@ -81,12 +86,14 @@ export class TenantController {
   }
 
   @Post(':tenantId/api-keys')
+  @Roles('TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Create API Key' })
   async createApiKey(@Param('tenantId') tenantId: string, @Body() dto: { name: string }) {
     return this.tenantService.createApiKey(tenantId, dto.name);
   }
 
   @Delete('api-keys/:id')
+  @Roles('TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Delete API Key' })
   async deleteApiKey(@Param('id') id: string) {
     return this.tenantService.deleteApiKey(id);
@@ -100,12 +107,14 @@ export class TenantController {
   }
 
   @Post(':tenantId/webhooks')
+  @Roles('TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Create Webhook' })
   async createWebhookConfig(@Param('tenantId') tenantId: string, @Body() dto: { url: string }) {
     return this.tenantService.createWebhookConfig(tenantId, dto.url);
   }
 
   @Delete('webhooks/:id')
+  @Roles('TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Delete Webhook' })
   async deleteWebhookConfig(@Param('id') id: string) {
     return this.tenantService.deleteWebhookConfig(id);
@@ -119,6 +128,7 @@ export class TenantController {
   }
 
   @Put(':tenantId/security-policy')
+  @Roles('TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Update tenant Security Policy' })
   async updateSecurityPolicy(@Param('tenantId') tenantId: string, @Body() dto: any) {
     return this.tenantService.updateSecurityPolicy(tenantId, dto);
@@ -126,12 +136,14 @@ export class TenantController {
 
   // SMTP Configuration
   @Get(':tenantId/smtp')
+  @Roles('TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Get SMTP config' })
   async getSmtpConfig(@Param('tenantId') tenantId: string) {
     return this.tenantService.getSmtpConfig(tenantId);
   }
 
   @Put(':tenantId/smtp')
+  @Roles('TENANT_ADMIN', 'PLATFORM_ADMIN')
   @ApiOperation({ summary: 'Update SMTP config' })
   async updateSmtpConfig(@Param('tenantId') tenantId: string, @Body() dto: any) {
     return this.tenantService.updateSmtpConfig(tenantId, dto);

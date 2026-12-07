@@ -1,7 +1,7 @@
 import * as dns from 'dns';
 try { dns.setServers(['8.8.8.8', '1.1.1.1']); } catch (e) {}
 
-import { NestFactory } from '@nestjs/core';
+import { NestFactory, Reflector } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
@@ -12,7 +12,7 @@ async function bootstrap() {
   app.setGlobalPrefix('api/v1');
   app.enableCors({ origin: '*', credentials: true });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-  app.useGlobalGuards(new AuthGuard());
+  app.useGlobalGuards(new AuthGuard(app.get(Reflector)));
 
   const config = new DocumentBuilder()
     .setTitle('Xe-Recruiters Tenant Service')
@@ -22,7 +22,7 @@ async function bootstrap() {
     .build();
   SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, config));
 
-  const port = process.env.TENANT_SERVICE_PORT || 3002;
+  const port = process.env.PORT || process.env.TENANT_SERVICE_PORT || 3002;
   await app.listen(port);
   console.log(`🏢 Tenant Service running on port ${port}`);
 }

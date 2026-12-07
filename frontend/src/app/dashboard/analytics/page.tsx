@@ -24,7 +24,10 @@ export default function AnalyticsPage() {
 
   useEffect(() => {
     const fetchAnalyticsData = async () => {
-      if (!user?.tenantId) return;
+      if (!user?.tenantId) {
+        setIsLoading(false);
+        return;
+      }
       setIsLoading(true);
       try {
         const tenantId = user.tenantId;
@@ -45,7 +48,14 @@ export default function AnalyticsPage() {
 
         // 2. Fetch Assignments
         const assignmentsRes = await examApi.listAssignments({ tenantId });
-        const assignmentList = assignmentsRes.data.data || assignmentsRes.data || [];
+        const rawAssign = assignmentsRes.data?.data ?? assignmentsRes.data;
+        const assignmentList: any[] = Array.isArray(rawAssign)
+          ? rawAssign
+          : Array.isArray(rawAssign?.items)
+          ? rawAssign.items
+          : Array.isArray(rawAssign?.data)
+          ? rawAssign.data
+          : [];
 
         // 3. Fetch Questions
         const questionsRes = await questionApi.list({ tenantId, limit: 1000 });

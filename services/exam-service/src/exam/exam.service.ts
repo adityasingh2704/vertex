@@ -41,8 +41,8 @@ export class ExamService {
         proctoringMode: dto.proctoringMode || 'AI_ONLY',
         proctoringFlags: dto.proctoringFlags || ['FACE_ABSENCE', 'MULTIPLE_FACES', 'GAZE_AWAY', 'MOBILE_PHONE', 'TAB_SWITCH', 'CLIPBOARD'],
         recordingConfig: dto.recordingConfig || 'WEBCAM_ONLY',
-        sensitivityWarningLimit: dto.sensitivityWarningLimit !== undefined ? parseInt(dto.sensitivityWarningLimit) : 3,
-        sensitivityTerminationLimit: dto.sensitivityTerminationLimit !== undefined ? parseInt(dto.sensitivityTerminationLimit) : 10,
+        sensitivityWarningLimit: dto.sensitivityWarningLimit !== undefined ? parseInt(dto.sensitivityWarningLimit) : 50,
+        sensitivityTerminationLimit: dto.sensitivityTerminationLimit !== undefined ? parseInt(dto.sensitivityTerminationLimit) : 30,
         proctoringSettingsLocked: dto.proctoringSettingsLocked === true || dto.proctoringSettingsLocked === 'true',
         maxAttempts: dto.maxAttempts || 1,
         negativeMarking: dto.negativeMarking === true || dto.negativeMarking === 'true',
@@ -165,29 +165,15 @@ export class ExamService {
         }),
         this.prisma.exam.count({ where: candidateFallbackWhere }),
       ]);
-    } else if (total === 0 && where.tenantId) {
-      const fallbackWhere = { ...where };
-      delete fallbackWhere.tenantId;
-      [exams, total] = await Promise.all([
-        this.prisma.exam.findMany({
-          where: fallbackWhere,
-          skip: (page - 1) * limit,
-          take: limit,
-          include: {
-            sections: { include: { questions: true } },
-            assignments: true,
-            _count: { select: { assignments: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
-        this.prisma.exam.count({ where: fallbackWhere }),
-      ]);
     }
 
     return successResponse(createPaginatedResponse(exams, total, page, limit));
   }
 
   async findById(id: string) {
+    if (!/^[0-9a-fA-F]{24}$/.test(id)) {
+      throw new NotFoundException(`Exam '${id}' not found`);
+    }
     const exam = await this.prisma.exam.findUnique({
       where: { id },
       include: {
@@ -385,11 +371,12 @@ export class ExamService {
     const exam = await this.prisma.exam.findUnique({ where: { id } });
     if (!exam) throw new NotFoundException(`Exam '${id}' not found`);
 
-    await this.prisma.exam.delete({
+    await this.prisma.exam.update({
       where: { id },
+      data: { status: 'ARCHIVED' },
     });
 
-    return successResponse({ message: 'Exam deleted' });
+    return successResponse({ message: 'Exam archived' });
   }
 
   async submitExam(examId: string, candidateId: string, answers: string, totalMarks?: number) {
@@ -561,31 +548,54 @@ export class ExamService {
     });
 
     if (existing) {
-      // If candidateName was passed, update the existing one
+      // If candidateName was passed, update the existing one and recompute HMAC signature
       if (candidateName && existing.candidateName !== candidateName) {
+        const updatedSig = this.certificateService.generateSignature({
+          id: existing.id,
+          candidateName,
+          examTitle: existing.examTitle,
+          score: existing.score,
+          totalMarks: existing.totalMarks,
+          issuedAt: existing.issuedAt.toISOString(),
+        });
         const updated = await this.prisma.certificate.update({
           where: { assignmentId },
-          data: { candidateName },
+          data: { candidateName, signature: updatedSig },
         });
         return successResponse(updated);
       }
       return successResponse(existing);
     }
 
-    const signature = 'xe-' + crypto.createHash('sha256').update(assignmentId + Date.now()).digest('hex').substring(0, 20);
+    const certId = generateId();
+    const resolvedName = candidateName || 'Candidate';
+    const resolvedOrg = issuingOrg || 'VERTEX';
+    const score = assignment.score ?? 0;
+    const totalMarks = assignment.totalMarks ?? assignment.exam.totalMarks ?? 100;
+    const issuedAt = new Date();
+
+    const signature = this.certificateService.generateSignature({
+      id: certId,
+      candidateName: resolvedName,
+      examTitle: assignment.exam.title,
+      score,
+      totalMarks,
+      issuedAt: issuedAt.toISOString(),
+    });
 
     const certificate = await this.prisma.certificate.create({
       data: {
-        id: generateId(),
+        id: certId,
         tenantId: assignment.tenantId,
         assignmentId: assignment.id,
         candidateId: assignment.candidateId,
-        candidateName: candidateName || 'Candidate',
+        candidateName: resolvedName,
         examId: assignment.examId,
         examTitle: assignment.exam.title,
-        score: assignment.score ?? 0,
-        totalMarks: assignment.totalMarks ?? 100,
-        issuingOrg: issuingOrg || 'Xebia Global Academy',
+        score,
+        totalMarks,
+        issuedAt,
+        issuingOrg: resolvedOrg,
         signature,
       },
     });
@@ -605,12 +615,13 @@ export class ExamService {
   }
 
   async verifyCertificate(signature: string) {
+    const isObjectId = /^[0-9a-fA-F]{24}$/.test(signature);
     const certificate = await this.prisma.certificate.findFirst({
       where: {
         OR: [
           { signature },
-          { id: signature.startsWith('xe-') ? undefined : signature }
-        ].filter(Boolean) as any,
+          ...(isObjectId ? [{ id: signature }] : []),
+        ],
       },
     });
 
@@ -1048,14 +1059,15 @@ export class ExamService {
       },
     });
 
-    // If DISMISSED, restore trust score by +15
+    // If DISMISSED, restore trust score by +15 (do not un-terminate already terminated sessions)
     if (dto.reviewerDecision === 'DISMISS' || dto.reviewerDecision === 'DISMISSED') {
       const restoredScore = Math.min(100, (incident.assignment.trustScore || 0) + 15);
+      const isTerminated = incident.assignment.sessionStatus === 'TERMINATED';
       await this.prisma.examAssignment.update({
         where: { id: incident.assignmentId },
         data: {
           trustScore: restoredScore,
-          sessionStatus: restoredScore >= 70 ? 'ACTIVE' : 'FLAGGED',
+          ...(isTerminated ? {} : { sessionStatus: restoredScore >= 70 ? 'ACTIVE' : 'FLAGGED' }),
         },
       });
     } else if (dto.reviewerDecision === 'TERMINATE' || dto.reviewerDecision === 'TERMINATED') {

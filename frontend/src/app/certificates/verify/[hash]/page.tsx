@@ -78,7 +78,7 @@ export default function VerifyCertificatePage() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <span className="text-[10px] text-text-muted uppercase font-bold tracking-wider">Passing Score</span>
-                  <p className="text-sm font-semibold text-text-primary mt-0.5">{cert.score.toFixed(1)}%</p>
+                  <p className="text-sm font-semibold text-text-primary mt-0.5">{Number(cert.score ?? 0).toFixed(1)}%</p>
                 </div>
                 <div>
                   <span className="text-[10px] text-text-muted uppercase font-bold tracking-wider">Date Issued</span>

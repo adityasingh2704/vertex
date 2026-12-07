@@ -34,10 +34,31 @@ export default function AuditPage() {
         const tenantId = user?.tenantId;
         const computed: AuditLogRecord[] = [];
 
-        // 1. Fetch Users sign in history & creation
+        // 1. Fetch persisted AuditLogs from Tenant Service
+        if (tenantId && tenantId !== 'platform_admin') {
+          try {
+            const auditRes = await tenantApi.getAuditLogs(tenantId);
+            const auditList = auditRes.data?.data || auditRes.data || [];
+            if (Array.isArray(auditList)) {
+              auditList.forEach((a: any) => {
+                computed.push({
+                  id: a.id,
+                  actor: a.actor || 'system',
+                  action: a.action || 'System Event',
+                  details: a.details || '',
+                  ipAddress: a.ipAddress || '127.0.0.1',
+                  timestamp: a.createdAt ? new Date(a.createdAt).toLocaleString() : 'Recently',
+                  status: (a.status as any) || 'SUCCESS',
+                });
+              });
+            }
+          } catch (e) {}
+        }
+
+        // 2. Fetch Users sign in history & creation
         try {
           const uRes = await userApi.list({ tenantId: tenantId || 'all', limit: 50 });
-          const uList = uRes.data?.data?.items || uRes.data?.data || uRes.data || [];
+          const uList = uRes.data?.data?.data || uRes.data?.data?.items || uRes.data?.data || uRes.data || [];
           if (Array.isArray(uList)) {
             uList.forEach((u: any, idx: number) => {
               computed.push({

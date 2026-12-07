@@ -131,12 +131,12 @@ export class TenantService implements OnModuleInit {
 
     // 3. Ping each microservice to check status and measure latency
     const services = [
-      { name: 'API Gateway Router', url: 'http://localhost:3000/api/v1/health' },
-      { name: 'Identity & Authentication Manager', url: 'http://localhost:3001/api/v1/health' },
-      { name: 'Tenant Configurator Service', url: 'http://localhost:3002/api/v1/health' },
-      { name: 'User & RBAC Manager', url: 'http://localhost:3003/api/v1/health' },
-      { name: 'Evaluation / Exam Service', url: 'http://localhost:3004/api/v1/health' },
-      { name: 'Question Bank Engine', url: 'http://localhost:3005/api/v1/health' }
+      { name: 'API Gateway Router', url: process.env.GATEWAY_URL || 'http://127.0.0.1:3006/health' },
+      { name: 'Identity & Authentication Manager', url: (process.env.AUTH_SERVICE_URL || 'http://127.0.0.1:3001') + '/api/v1/health' },
+      { name: 'Tenant Configurator Service', url: (process.env.TENANT_SERVICE_URL || 'http://127.0.0.1:3002') + '/api/v1/health' },
+      { name: 'User & RBAC Manager', url: (process.env.USER_SERVICE_URL || 'http://127.0.0.1:3003') + '/api/v1/health' },
+      { name: 'Evaluation / Exam Service', url: (process.env.EXAM_SERVICE_URL || 'http://127.0.0.1:3004') + '/api/v1/health' },
+      { name: 'Question Bank Engine', url: (process.env.QUESTION_SERVICE_URL || 'http://127.0.0.1:3005') + '/api/v1/health' }
     ];
 
     const serviceStatuses = [];
@@ -147,17 +147,22 @@ export class TenantService implements OnModuleInit {
       let color = 'text-danger';
 
       try {
+        console.log(`[HEALTH CHECK] Pinging ${service.name} at ${service.url}...`);
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 1000); // 1s timeout
+        const timeoutId = setTimeout(() => controller.abort(), 3000); // 3s timeout
         const res = await fetch(service.url, { signal: controller.signal });
         clearTimeout(timeoutId);
+        console.log(`[HEALTH CHECK] Response for ${service.name}: HTTP ${res.status}`);
         if (res.ok) {
           status = 'Online';
           latency = `${Date.now() - startTime}ms`;
           color = 'text-emerald';
+        } else {
+          this.logger.warn(`Health check returned ${res.status} for ${service.name} (${service.url})`);
         }
-      } catch {
-        // Offline
+      } catch (err: any) {
+        console.log(`[HEALTH CHECK] Error for ${service.name}: ${err.message}`);
+        this.logger.warn(`Health check failed for ${service.name} (${service.url}): ${err.message}`);
       }
 
       serviceStatuses.push({
@@ -197,6 +202,7 @@ export class TenantService implements OnModuleInit {
         name: dto.name,
         slug: dto.slug || generateSlug(dto.name),
         plan: dto.plan || 'enterprise',
+        maxSeats: dto.maxSeats || 500,
         branding: {
           create: {
             id: generateId(),
@@ -229,61 +235,63 @@ export class TenantService implements OnModuleInit {
       },
     });
 
-    // Create the administrator user in the MongoDB user database
+    // Create the administrator user in the MongoDB user database if adminEmail provided
     let adminUser = null;
-    try {
-      const userClientPath = path.resolve(process.cwd(), '../user-service/node_modules/@prisma/client/user');
-      const { PrismaClient: UserPrismaClient } = require(userClientPath);
-      const userPrisma = new UserPrismaClient({
-        datasources: {
-          db: {
-            url: process.env.USER_DATABASE_URL || 'mongodb://localhost:27017/xe_user',
+    if (dto.adminEmail) {
+      try {
+        const userClientPath = path.resolve(process.cwd(), '../user-service/node_modules/@prisma/client/user');
+        const { PrismaClient: UserPrismaClient } = require(userClientPath);
+        const userPrisma = new UserPrismaClient({
+          datasources: {
+            db: {
+              url: process.env.USER_DATABASE_URL || 'mongodb://localhost:27017/xe_user',
+            },
           },
-        },
-      });
+        });
 
-      const bcrypt = require('bcryptjs');
-      const tempPassword = 'TemporaryAdmin@123';
-      const passwordHash = await bcrypt.hash(tempPassword, 12);
+        const bcrypt = require('bcryptjs');
+        const tempPassword = 'TemporaryAdmin@123';
+        const passwordHash = await bcrypt.hash(tempPassword, 12);
 
-      adminUser = await userPrisma.user.create({
-        data: {
-          id: generateId(),
-          tenantId: tenant.id,
-          email: dto.adminEmail,
-          firstName: dto.adminFirstName || 'Admin',
-          lastName: dto.adminLastName || 'User',
-          role: 'TENANT_ADMIN',
-          passwordHash,
-          requiresPasswordReset: true, // Force password reset on first login!
-          isActive: true,
-        },
-      });
+        adminUser = await userPrisma.user.create({
+          data: {
+            id: generateId(),
+            tenantId: tenant.id,
+            email: dto.adminEmail,
+            firstName: dto.adminFirstName || 'Admin',
+            lastName: dto.adminLastName || 'User',
+            role: 'TENANT_ADMIN',
+            passwordHash,
+            requiresPasswordReset: true, // Force password reset on first login!
+            isActive: true,
+          },
+        });
 
-      await userPrisma.$disconnect();
+        await userPrisma.$disconnect();
 
-      // Create an audit log entry for onboarding
-      await this.createAuditLog(
-        tenant.id,
-        'platform-admin',
-        'Onboard Tenant Admin',
-        `Tenant Admin account created for ${dto.adminEmail} with onboarding instructions`,
-        '127.0.0.1'
-      );
+        // Create an audit log entry for onboarding
+        await this.createAuditLog(
+          tenant.id,
+          'platform-admin',
+          'Onboard Tenant Admin',
+          `Tenant Admin account created for ${dto.adminEmail} with onboarding instructions`,
+          '127.0.0.1'
+        );
 
-      // Simulation of sending onboarding email to Tenant Admin
-      console.log(`\n==================================================`);
-      console.log(`[EMAIL SIMULATION] Sent tenant onboarding email to: ${dto.adminEmail}`);
-      console.log(`Tenant Slug: ${tenant.slug}`);
-      console.log(`Onboarding Checklist:`);
-      console.log(`  1. Access login link: http://localhost:3100/login`);
-      console.log(`  2. Log in with temp credentials: ${dto.adminEmail} / ${tempPassword}`);
-      console.log(`  3. Complete forced password reset upon first login`);
-      console.log(`  4. Complete timezone & logo setup on configuration settings`);
-      console.log(`==================================================\n`);
+        // Simulation of sending onboarding email to Tenant Admin
+        console.log(`\n==================================================`);
+        console.log(`[EMAIL SIMULATION] Sent tenant onboarding email to: ${dto.adminEmail}`);
+        console.log(`Tenant Slug: ${tenant.slug}`);
+        console.log(`Onboarding Checklist:`);
+        console.log(`  1. Access login link: http://localhost:3000/login`);
+        console.log(`  2. Log in with temp credentials: ${dto.adminEmail} / ${tempPassword}`);
+        console.log(`  3. Complete forced password reset upon first login`);
+        console.log(`  4. Complete timezone & logo setup on configuration settings`);
+        console.log(`==================================================\n`);
 
-    } catch (err) {
-      this.logger.error(`Failed to auto-provision initial Tenant Admin user: ${err.message}`);
+      } catch (err) {
+        this.logger.error(`Failed to auto-provision initial Tenant Admin user: ${err.message}`);
+      }
     }
 
     return successResponse(tenant);
@@ -383,6 +391,9 @@ export class TenantService implements OnModuleInit {
     await this.prisma.tenantSettings.deleteMany({ where: { tenantId: id } });
     await this.prisma.securityPolicy.deleteMany({ where: { tenantId: id } });
     await this.prisma.auditLog.deleteMany({ where: { tenantId: id } });
+    await this.prisma.apiKey.deleteMany({ where: { tenantId: id } });
+    await this.prisma.webhookConfig.deleteMany({ where: { tenantId: id } });
+    await this.prisma.smtpConfig.deleteMany({ where: { tenantId: id } });
 
     await this.prisma.tenant.delete({
       where: { id },

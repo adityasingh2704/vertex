@@ -191,7 +191,7 @@ export default function CodingPage() {
         language_id: selectedLanguage,
         test_cases: testCases.map((tc) => ({
           input: tc.inputs.filter(Boolean).join('\n'),
-          expectedOutput: tc.expected_output,
+          expected_output: tc.expected_output,
         })),
       });
       setTestResults(response.data.data);

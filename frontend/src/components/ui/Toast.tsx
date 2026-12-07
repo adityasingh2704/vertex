@@ -29,7 +29,7 @@ export const useToastStore = create<ToastState>((set) => ({
         return state;
       }
       return {
-        toasts: [...state.toasts, { id, message, variant, duration }],
+        toasts: [...state.toasts, { id, message, variant, duration }].slice(-4),
       };
     });
   },

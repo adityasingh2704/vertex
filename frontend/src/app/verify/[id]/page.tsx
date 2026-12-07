@@ -98,7 +98,7 @@ export default function CertificateVerificationPage() {
                 <div>
                   <span className="text-[10px] text-text-muted font-semibold uppercase tracking-wider block">Achieved Score</span>
                   <span className="text-sm font-bold text-text-primary mt-0.5 block">
-                    {certData.score} / {certData.totalMarks} ({(certData.score / certData.totalMarks * 100).toFixed(1)}%)
+                    {certData.score ?? 0} / {certData.totalMarks ?? 0} ({certData.totalMarks > 0 ? ((Number(certData.score ?? 0) / certData.totalMarks) * 100).toFixed(1) : '0.0'}%)
                   </span>
                 </div>
                 <div>

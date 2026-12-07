@@ -116,49 +116,70 @@ export default function TopNav() {
     setNotifications(list);
   };
 
+  const notificationsRef = useRef<NotificationItem[]>([]);
+  useEffect(() => {
+    notificationsRef.current = notifications;
+  }, [notifications]);
+
+  const pathnameRef = useRef(pathname);
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
+
   // ── Periodic Sync with Microservices database ───────────
   useEffect(() => {
-    if (!user?.id || !user?.tenantId) return;
-
-    let previousSubmissionsMap: Record<string, string> = {};
+    const uid = effectiveUser?.id;
+    const tid = effectiveUser?.tenantId;
+    if (!uid || !tid) return;
 
     const syncWithDb = async () => {
       try {
-        const params: Record<string, unknown> = { tenantId: user.tenantId };
+        const params: Record<string, unknown> = { tenantId: tid };
         if (isCandidate) {
-          params.candidateId = user.id;
+          params.candidateId = uid;
         }
 
         const response = await examApi.listAssignments(params);
-        const data = response.data.data || response.data;
-        if (!Array.isArray(data)) return;
+        const rawData = response.data?.data?.data || response.data?.data?.items || response.data?.data || response.data;
+        if (!Array.isArray(rawData)) return;
+        const data = rawData;
+
+        const initKey = `notif_initialized_${uid}`;
+        const isInitialSync = !localStorage.getItem(initKey);
+        const isOnProctoringPage = pathnameRef.current?.startsWith('/dashboard/proctoring');
 
         let modified = false;
-        const currentList = [...notifications];
+        const currentList = [...notificationsRef.current];
+        const pendingToasts: Array<{ message: string; variant: 'info' | 'warning' | 'error' | 'success' }> = [];
 
-        // Fetch users map if teacher to display names
-        let candidateNamesMap: Record<string, string> = {};
-        if (!isCandidate) {
-          try {
-            const usersRes = await userApi.list({ tenantId: user.tenantId });
-            const usersData = usersRes.data?.data?.data || usersRes.data?.data || [];
-            if (Array.isArray(usersData)) {
-              usersData.forEach((u: any) => {
-                candidateNamesMap[u.id] = `${u.firstName} ${u.lastName}`;
-              });
+        // Lazy-load users map only when needed for a new notification
+        let candidateNamesMap: Record<string, string> | null = null;
+        const getCandidateName = async (candidateId: string) => {
+          if (candidateNamesMap === null) {
+            candidateNamesMap = {};
+            if (!isCandidate) {
+              try {
+                const usersRes = await userApi.list({ tenantId: tid, limit: 1000 });
+                const usersData = usersRes.data?.data?.data || usersRes.data?.data || [];
+                if (Array.isArray(usersData)) {
+                  usersData.forEach((u: any) => {
+                    candidateNamesMap![u.id] = `${u.firstName} ${u.lastName}`;
+                  });
+                }
+              } catch { }
             }
-          } catch { }
-        }
+          }
+          return candidateNamesMap[candidateId] || 'A student';
+        };
 
-        data.forEach((ass: any) => {
-          const storedKey = `notif_state_${ass.id}`;
+        for (const ass of data) {
+          const storedKey = `notif_state_${uid}_${ass.id}`;
           const currentStatus = ass.status;
           const examTitle = ass.exam?.title || 'Examination';
 
           const storedStatus = localStorage.getItem(storedKey);
 
           if (storedStatus !== currentStatus) {
-            // State has changed!
             localStorage.setItem(storedKey, currentStatus);
 
             if (isCandidate) {
@@ -176,14 +197,17 @@ export default function TopNav() {
                     type: 'success',
                   });
                   modified = true;
-                  addToast(`Exam result announced: ${examTitle}`, 'info');
+                  if (!isInitialSync) {
+                    pendingToasts.push({ message: `Exam result announced: ${examTitle}`, variant: 'info' });
+                  }
                 }
               }
-              // Notification for teacher when exam submitted
+            } else {
+              // Notification for teacher/proctor when exam submitted
               if (currentStatus === 'SUBMITTED') {
                 const alreadyNotified = currentList.some(n => n.id === `submit-${ass.id}`);
                 if (!alreadyNotified) {
-                  const studentName = candidateNamesMap[ass.candidateId] || 'A student';
+                  const studentName = await getCandidateName(ass.candidateId);
                   currentList.unshift({
                     id: `submit-${ass.id}`,
                     title: 'New Exam Submission',
@@ -194,37 +218,72 @@ export default function TopNav() {
                     type: 'info',
                   });
                   modified = true;
-                  addToast(`New submission received for ${examTitle}`, 'info');
+                  if (!isInitialSync) {
+                    pendingToasts.push({ message: `New submission received for ${examTitle}`, variant: 'info' });
+                  }
                 }
               }
             }
+          }
 
-            // Proctoring Integrity alerts for teachers
-            if (!isCandidate && ass.exam?.enableProctoring) {
-              const integrityKey = `notif_integrity_${ass.id}_${ass.trustScore}`;
-              const alreadyNotifiedIntegrity = localStorage.getItem(integrityKey);
+          // Proctoring Integrity alerts for teachers/proctors (only for active IN_PROGRESS sessions)
+          const isActiveProctoredSession =
+            ass.status === 'IN_PROGRESS' &&
+            ass.sessionStatus !== 'TERMINATED' &&
+            ass.sessionStatus !== 'SUBMITTED';
 
-              if (!alreadyNotifiedIntegrity && ass.trustScore < 65) {
-                localStorage.setItem(integrityKey, 'notified');
-                const studentName = candidateNamesMap[ass.candidateId] || 'A student';
-                currentList.unshift({
-                  id: `integrity-${ass.id}-${ass.trustScore}`,
-                  title: ass.trustScore <= 35 ? 'CRITICAL: Cheating Warning' : 'Suspicious Behavior Flagged',
-                  message: `${studentName} has a low trust score of ${ass.trustScore}% in "${examTitle}". Proctoring warnings flagged.`,
-                  time: 'Just now',
-                  timestamp: Date.now(),
-                  unread: true,
-                  type: 'warning',
+          if (
+            !isCandidate &&
+            isActiveProctoredSession &&
+            ass.exam?.enableProctoring &&
+            typeof ass.trustScore === 'number' &&
+            ass.trustScore < 65
+          ) {
+            const integrityKey = `notif_integrity_${uid}_${ass.id}`;
+            const lastNotifiedScoreStr = localStorage.getItem(integrityKey);
+            const lastNotifiedScore = lastNotifiedScoreStr !== null ? Number(lastNotifiedScoreStr) : null;
+
+            // Notify once when dropping below 65, or if crossing critical threshold <= 35
+            const shouldNotify =
+              lastNotifiedScore === null ||
+              (lastNotifiedScore > 35 && ass.trustScore <= 35);
+
+            if (shouldNotify) {
+              localStorage.setItem(integrityKey, String(ass.trustScore));
+              const studentName = await getCandidateName(ass.candidateId);
+              currentList.unshift({
+                id: `integrity-${ass.id}-${ass.trustScore}`,
+                title: ass.trustScore <= 35 ? 'CRITICAL: Cheating Warning' : 'Suspicious Behavior Flagged',
+                message: `${studentName} has a low trust score of ${ass.trustScore}% in "${examTitle}". Proctoring warnings flagged.`,
+                time: 'Just now',
+                timestamp: Date.now(),
+                unread: true,
+                type: 'warning',
+              });
+              modified = true;
+              // Skip toast if initial sync or if already on the live proctoring page (handled by real-time socket)
+              if (!isInitialSync && !isOnProctoringPage) {
+                pendingToasts.push({
+                  message: `Proctoring Alert: ${studentName} flagged in ${examTitle} (${ass.trustScore}% Trust)`,
+                  variant: 'error',
                 });
-                modified = true;
-                addToast(`Proctoring Alert: ${studentName} flagged in ${examTitle} (${ass.trustScore}% Trust)`, 'error');
               }
             }
           }
-        });
+        }
+
+        if (isInitialSync) {
+          localStorage.setItem(initKey, '1');
+        }
+
+        if (pendingToasts.length === 1) {
+          addToast(pendingToasts[0].message, pendingToasts[0].variant);
+        } else if (pendingToasts.length > 1) {
+          addToast(`${pendingToasts.length} new assessment notifications received`, 'info');
+        }
 
         if (modified) {
-          saveNotifications(currentList);
+          saveNotifications(currentList.slice(0, 50));
         }
       } catch (err) {
         console.error('Periodic notification sync failed:', err);
@@ -235,7 +294,7 @@ export default function TopNav() {
     syncWithDb();
     const interval = setInterval(syncWithDb, 8000);
     return () => clearInterval(interval);
-  }, [user, notifications]);
+  }, [effectiveUser?.id, effectiveUser?.tenantId, isCandidate]);
 
   // ── Actions ───────────────────────────────────────────
   const handleMarkAllRead = () => {
@@ -437,7 +496,7 @@ export default function TopNav() {
                 <div>
                   <h4 className="text-sm font-semibold text-text-primary">Candidate Instructions</h4>
                   <p className="text-xs text-text-secondary mt-0.5">
-                    Navigate to "Exams" to launch active tests. Keep your camera and screen sharing enabled to maintain exam integrity.
+                    Navigate to &quot;Exams&quot; to launch active tests. Keep your camera and screen sharing enabled to maintain exam integrity.
                   </p>
                 </div>
               </div>
@@ -446,7 +505,7 @@ export default function TopNav() {
                 <div>
                   <h4 className="text-sm font-semibold text-text-primary">Review Score History</h4>
                   <p className="text-xs text-text-secondary mt-0.5">
-                    Completed attempt statuses and released teacher marks are visible under the "Exams Taken" history page.
+                    Completed attempt statuses and released teacher marks are visible under the &quot;Exams Taken&quot; history page.
                   </p>
                 </div>
               </div>

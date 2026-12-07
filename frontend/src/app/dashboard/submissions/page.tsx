@@ -27,7 +27,10 @@ export default function SubmissionsPage() {
 
   useEffect(() => {
     const fetchSubmissions = async () => {
-      if (!user?.tenantId) return;
+      if (!user?.tenantId) {
+        setIsLoading(false);
+        return;
+      }
       setIsLoading(true);
       try {
         // 1. Fetch all assignments
@@ -111,7 +114,7 @@ export default function SubmissionsPage() {
         });
         setQuestionsMap(qMap);
 
-        // Auto-calculate MCQ score to help the teacher
+        // Auto-calculate MCQ / TRUE_FALSE / MRQ score to help the teacher
         let calculatedScore = 0;
         const negMarking = examData?.negativeMarking;
         const negMarkVal = examData?.negativeMarkValue || 0;
@@ -119,18 +122,34 @@ export default function SubmissionsPage() {
         questionIds.forEach((qId) => {
           const q = qMap[qId];
           const studentAns = answers[qId];
-          if (q && q.type === 'MCQ') {
+          if (!q || !studentAns) return;
+          if (q.type === 'MCQ' || q.type === 'TRUE_FALSE') {
             const correctOpt = q.options?.find((o: any) => o.isCorrect);
             if (correctOpt) {
-              if (studentAns) {
-                if (studentAns === correctOpt.text) {
-                  calculatedScore += (q.points || 10);
-                } else {
-                  if (negMarking) {
-                    calculatedScore -= negMarkVal;
-                  }
-                }
+              if (studentAns === correctOpt.text) {
+                calculatedScore += (q.points || 10);
+              } else if (negMarking) {
+                calculatedScore -= negMarkVal;
               }
+            }
+          } else if (q.type === 'MRQ') {
+            let selected: string[] = [];
+            try {
+              const parsed = JSON.parse(studentAns);
+              selected = Array.isArray(parsed) ? parsed : [studentAns];
+            } catch {
+              selected = studentAns.split(',').map((s) => s.trim()).filter(Boolean);
+            }
+            const correctTexts = (q.options || []).filter((o: any) => o.isCorrect).map((o: any) => o.text).sort();
+            const sortedSelected = [...selected].sort();
+            const isAllCorrect =
+              correctTexts.length > 0 &&
+              correctTexts.length === sortedSelected.length &&
+              correctTexts.every((t: string, i: number) => t === sortedSelected[i]);
+            if (isAllCorrect) {
+              calculatedScore += (q.points || 10);
+            } else if (negMarking && selected.length > 0) {
+              calculatedScore -= negMarkVal;
             }
           }
         });
@@ -200,9 +219,11 @@ export default function SubmissionsPage() {
   );
 
   // Initialize selected exam ID if empty and exams exist
-  if (selectedCohortExamId === '' && examsWithSubmissions.length > 0) {
-    setSelectedCohortExamId(examsWithSubmissions[0].id);
-  }
+  useEffect(() => {
+    if (selectedCohortExamId === '' && examsWithSubmissions.length > 0) {
+      setSelectedCohortExamId(examsWithSubmissions[0].id);
+    }
+  }, [selectedCohortExamId, examsWithSubmissions.length]);
 
   const selectedExamDetails = examsWithSubmissions.find(e => e.id === selectedCohortExamId);
   const cohortAssignments = assignments.filter(a => a.examId === selectedCohortExamId);
@@ -627,7 +648,7 @@ export default function SubmissionsPage() {
                           </span>
                         </div>
                         <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                          This candidate's exam session was terminated by a proctor due to an integrity rule violation. As the teacher, you have full authority to inspect their partial answers below and assign their final evaluation score (e.g. 0 marks, partial credit, or standard score).
+                          This candidate&apos;s exam session was terminated by a proctor due to an integrity rule violation. As the teacher, you have full authority to inspect their partial answers below and assign their final evaluation score (e.g. 0 marks, partial credit, or standard score).
                         </p>
                         {selectedAssignment.terminationReason && (
                           <div className="mt-2 text-xs bg-black/40 p-2.5 rounded border border-red-500/20 font-mono text-slate-200">

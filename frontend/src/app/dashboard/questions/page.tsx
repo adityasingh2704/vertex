@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { clsx } from 'clsx';
-import { questionApi } from '@/lib/api';
+import { questionApi, examApi, extractList } from '@/lib/api';
 import { useAuthStore } from '@/stores/authStore';
 import { useToastStore } from '@/components/ui/Toast';
 import Modal from '@/components/ui/Modal';
@@ -12,6 +12,7 @@ import { TableSkeleton, StatCardSkeleton } from '@/components/ui/LoadingSkeleton
 interface Question {
   id: string;
   title: string;
+  body?: string;
   type: string;
   difficulty: string;
   tags: { tag: string }[] | string[];
@@ -62,6 +63,17 @@ export default function QuestionBankPage() {
   // Delete confirmation modal
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Question | null>(null);
+
+  // Edit modal
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editForm, setEditForm] = useState({ id: '', title: '', body: '', difficulty: 'MEDIUM', points: 5 });
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  // Add to Exam modal
+  const [addToExamOpen, setAddToExamOpen] = useState(false);
+  const [availableExams, setAvailableExams] = useState<any[]>([]);
+  const [targetExamId, setTargetExamId] = useState('');
+  const [isAddingToExam, setIsAddingToExam] = useState(false);
 
   const fetchQuestions = useCallback(async () => {
     setIsLoading(true);
@@ -182,6 +194,157 @@ export default function QuestionBankPage() {
     }
   };
 
+  const handleOpenEdit = (q: Question) => {
+    setEditForm({
+      id: q.id,
+      title: q.title || '',
+      body: q.body || '',
+      difficulty: q.difficulty || 'MEDIUM',
+      points: q.points || 5,
+    });
+    setEditModalOpen(true);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editForm.title.trim()) {
+      addToast('Question title is required', 'warning');
+      return;
+    }
+    setIsSavingEdit(true);
+    try {
+      await questionApi.update(editForm.id, {
+        title: editForm.title,
+        body: editForm.body,
+        difficulty: editForm.difficulty,
+        points: Number(editForm.points) || 1,
+      });
+      addToast('Question updated successfully', 'success');
+      setEditModalOpen(false);
+      fetchQuestions();
+    } catch {
+      addToast('Failed to update question', 'error');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const handleExportSelected = () => {
+    const selected = questions.filter((q) => selectedQuestions.includes(q.id));
+    if (selected.length === 0) return;
+    const headers = ['Title', 'Body', 'Type', 'Difficulty', 'Points'];
+    const rows = selected.map((q) =>
+      [q.title, q.body || '', q.type, q.difficulty, String(q.points)]
+        .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+        .join(','),
+    );
+    const csv = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `questions-export-${Date.now()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    addToast(`Exported ${selected.length} question(s)`, 'success');
+  };
+
+  const handleOpenAddToExam = async () => {
+    setAddToExamOpen(true);
+    try {
+      const res = await examApi.list({ tenantId: tenantId || effectiveUser?.tenantId, limit: 100 });
+      const list = extractList(res.data);
+      setAvailableExams(list);
+      if (list.length > 0 && !targetExamId) {
+        setTargetExamId(list[0].id);
+      }
+    } catch {
+      addToast('Failed to load exams list', 'error');
+    }
+  };
+
+  const handleConfirmAddToExam = async () => {
+    if (!targetExamId || selectedQuestions.length === 0) return;
+    setIsAddingToExam(true);
+    try {
+      const examRes = await examApi.getById(targetExamId);
+      const examData = examRes.data?.data || examRes.data;
+      let sectionId = examData?.sections?.[0]?.id;
+      if (!sectionId) {
+        const secRes = await examApi.addSection(targetExamId, {
+          title: 'General Assessment',
+          description: 'Added from Question Bank',
+          order: 1,
+        });
+        sectionId = (secRes.data?.data || secRes.data)?.id;
+      }
+      if (!sectionId) throw new Error('No section available');
+      await examApi.addQuestion(targetExamId, sectionId, { questionIds: selectedQuestions });
+      addToast(`Added ${selectedQuestions.length} question(s) to exam`, 'success');
+      setAddToExamOpen(false);
+      setSelectedQuestions([]);
+    } catch (err: any) {
+      addToast(err.response?.data?.message || 'Failed to add questions to exam', 'error');
+    } finally {
+      setIsAddingToExam(false);
+    }
+  };
+
+  const handleImportCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    addToast('Parsing and importing questions CSV...', 'info');
+    const reader = new FileReader();
+    reader.onload = async (evt) => {
+      try {
+        const text = evt.target?.result as string;
+        const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+        if (lines.length <= 1) {
+          addToast('CSV is empty or missing data rows', 'warning');
+          return;
+        }
+        const headers = lines[0].toLowerCase().split(',').map((h) => h.trim());
+        const titleIdx = headers.indexOf('title');
+        const bodyIdx = headers.indexOf('body');
+        const typeIdx = headers.indexOf('type');
+        const diffIdx = headers.indexOf('difficulty');
+        const ptsIdx = headers.indexOf('points');
+
+        if (titleIdx === -1) {
+          addToast('CSV must contain a "title" column', 'error');
+          return;
+        }
+
+        let created = 0;
+        for (let i = 1; i < lines.length; i++) {
+          const cols = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+          if (!cols[titleIdx]) continue;
+          try {
+            await questionApi.create({
+              tenantId: tenantId || effectiveUser?.tenantId,
+              createdBy: effectiveUser?.id,
+              title: cols[titleIdx],
+              body: bodyIdx !== -1 && cols[bodyIdx] ? cols[bodyIdx] : cols[titleIdx],
+              type: typeIdx !== -1 && cols[typeIdx] ? cols[typeIdx].toUpperCase() : 'ESSAY',
+              difficulty: diffIdx !== -1 && cols[diffIdx] ? cols[diffIdx].toUpperCase() : 'MEDIUM',
+              points: ptsIdx !== -1 && cols[ptsIdx] ? parseInt(cols[ptsIdx]) || 5 : 5,
+            });
+            created++;
+          } catch {
+            // skip invalid row
+          }
+        }
+        addToast(`Imported ${created} question(s) successfully`, 'success');
+        fetchQuestions();
+      } catch {
+        addToast('Failed to parse CSV file', 'error');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
   const getTags = (q: Question): string[] => {
     if (!q.tags) return [];
     return q.tags.map((t: any) => (typeof t === 'string' ? t : t.tag));
@@ -216,16 +379,7 @@ export default function QuestionBankPage() {
           <label className="btn-secondary cursor-pointer">
             <span className="material-symbols-outlined text-lg">upload_file</span>
             Import
-            <input type="file" className="hidden" accept=".csv" onChange={async (e) => {
-              const file = e.target.files?.[0];
-              if (!file) return;
-              addToast('Importing questions CSV...', 'info');
-              // Mock success for CSV import
-              setTimeout(() => {
-                addToast('Import completed successfully', 'success');
-                fetchQuestions();
-              }, 1500);
-            }} />
+            <input type="file" className="hidden" accept=".csv" onChange={handleImportCsv} />
           </label>
           <button className="btn-cta" onClick={() => router.push('/dashboard/questions/create')}>
             <span className="material-symbols-outlined text-lg">add</span>
@@ -334,10 +488,10 @@ export default function QuestionBankPage() {
             <span className="text-sm text-text-secondary">
               <strong>{selectedQuestions.length}</strong> selected
             </span>
-            <button className="text-sm text-cta font-medium hover:text-cta-hover">
+            <button className="text-sm text-cta font-medium hover:text-cta-hover" onClick={handleOpenAddToExam}>
               Add to Exam
             </button>
-            <button className="text-sm text-primary font-medium hover:text-primary-bright">
+            <button className="text-sm text-primary font-medium hover:text-primary-bright" onClick={handleExportSelected}>
               Export
             </button>
             <button
@@ -384,6 +538,66 @@ export default function QuestionBankPage() {
             <span className="material-symbols-outlined text-lg">add</span>
             Create Question
           </button>
+        </div>
+      ) : viewMode === 'grid' ? (
+        /* Questions Grid */
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {questions.map((q) => (
+            <div
+              key={q.id}
+              className={clsx(
+                'card flex flex-col justify-between gap-3 transition-all',
+                selectedQuestions.includes(q.id) && 'ring-2 ring-primary/50 bg-info-bg/20',
+              )}
+            >
+              <div className="space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <input
+                    type="checkbox"
+                    checked={selectedQuestions.includes(q.id)}
+                    onChange={() => toggleSelect(q.id)}
+                    className="w-4 h-4 rounded border-border text-primary mt-1"
+                  />
+                  <div className="flex items-center gap-1.5 ml-auto">
+                    <span className={clsx('badge text-[10px]', typeColors[q.type] || 'badge-primary')}>
+                      {q.type}
+                    </span>
+                    <span className={clsx('badge text-[10px]', difficultyColors[q.difficulty])}>
+                      {q.difficulty?.charAt(0) + q.difficulty?.slice(1).toLowerCase()}
+                    </span>
+                  </div>
+                </div>
+                <h3 className="text-sm font-semibold text-text-primary line-clamp-2">{q.title}</h3>
+                {q.body && <p className="text-xs text-text-muted line-clamp-2">{q.body}</p>}
+                <div className="flex flex-wrap gap-1">
+                  {getTags(q).slice(0, 3).map((tag) => (
+                    <span key={tag} className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-surface-page text-text-muted">
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between pt-3 border-t border-border text-xs text-text-muted">
+                <span className="font-semibold text-primary">{q.points} pts</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleOpenEdit(q)}
+                    className="text-text-secondary hover:text-primary transition-colors"
+                    title="Edit"
+                  >
+                    <span className="material-symbols-outlined text-base">edit</span>
+                  </button>
+                  <button
+                    onClick={() => { setDeleteTarget(q); setDeleteModalOpen(true); }}
+                    className="text-text-secondary hover:text-danger transition-colors"
+                    title="Delete"
+                  >
+                    <span className="material-symbols-outlined text-base">delete</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       ) : (
         /* Questions Table */
@@ -461,7 +675,7 @@ export default function QuestionBankPage() {
                       <div className="absolute right-0 top-full mt-1 w-36 bg-surface-card rounded-xl shadow-lg border border-border opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-10">
                         <button
                           className="w-full flex items-center gap-2 px-3 py-2 text-sm text-text-primary hover:bg-surface-page rounded-t-xl"
-                          onClick={() => addToast('Edit feature coming soon', 'info')}
+                          onClick={() => handleOpenEdit(q)}
                         >
                           <span className="material-symbols-outlined text-base">edit</span> Edit
                         </button>
@@ -515,6 +729,99 @@ export default function QuestionBankPage() {
           </div>
         </div>
       )}
+
+      {/* Edit Question Modal */}
+      <Modal
+        open={editModalOpen}
+        onClose={() => setEditModalOpen(false)}
+        title="Edit Question"
+        description="Update question details."
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => setEditModalOpen(false)}>Cancel</button>
+            <button className="btn-cta" onClick={handleSaveEdit} disabled={isSavingEdit}>
+              {isSavingEdit ? 'Saving...' : 'Save Changes'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="input-label">Title</label>
+            <input
+              className="input"
+              value={editForm.title}
+              onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="input-label">Body / Prompt</label>
+            <textarea
+              className="input min-h-[100px]"
+              value={editForm.body}
+              onChange={(e) => setEditForm({ ...editForm, body: e.target.value })}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="input-label">Difficulty</label>
+              <select
+                className="input"
+                value={editForm.difficulty}
+                onChange={(e) => setEditForm({ ...editForm, difficulty: e.target.value })}
+              >
+                <option value="EASY">Easy</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="HARD">Hard</option>
+                <option value="EXPERT">Expert</option>
+              </select>
+            </div>
+            <div>
+              <label className="input-label">Points</label>
+              <input
+                type="number"
+                min={1}
+                className="input"
+                value={editForm.points}
+                onChange={(e) => setEditForm({ ...editForm, points: parseInt(e.target.value) || 1 })}
+              />
+            </div>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Add to Exam Modal */}
+      <Modal
+        open={addToExamOpen}
+        onClose={() => setAddToExamOpen(false)}
+        title="Add Selected Questions to Exam"
+        description={`Link ${selectedQuestions.length} selected question(s) to an existing exam.`}
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => setAddToExamOpen(false)}>Cancel</button>
+            <button className="btn-cta" onClick={handleConfirmAddToExam} disabled={isAddingToExam || !targetExamId}>
+              {isAddingToExam ? 'Adding...' : 'Add to Exam'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <label className="input-label">Select Target Exam</label>
+          {availableExams.length === 0 ? (
+            <p className="text-sm text-text-muted">No exams available. Create an exam first.</p>
+          ) : (
+            <select
+              className="input"
+              value={targetExamId}
+              onChange={(e) => setTargetExamId(e.target.value)}
+            >
+              {availableExams.map((ex) => (
+                <option key={ex.id} value={ex.id}>{ex.title} ({ex.status})</option>
+              ))}
+            </select>
+          )}
+        </div>
+      </Modal>
 
       {/* Delete Confirmation Modal */}
       <Modal

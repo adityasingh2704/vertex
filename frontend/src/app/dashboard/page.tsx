@@ -39,6 +39,7 @@ export default function DashboardPage() {
         let examData: any[] = [];
         let totalQuestions = 0;
         let totalUsers = 0;
+        let totalCandidates = 0;
         let pendingIncidents = 0;
         let averageScore = '-';
 
@@ -66,7 +67,9 @@ export default function DashboardPage() {
         }
         if (usersRes.status === 'fulfilled') {
           const d = usersRes.value.data?.data || usersRes.value.data;
-          totalUsers = d?.total || (Array.isArray(d) ? d.length : d?.data?.length || 0);
+          const userList: any[] = Array.isArray(d) ? d : Array.isArray(d?.data) ? d.data : [];
+          totalUsers = d?.meta?.total ?? d?.total ?? userList.length;
+          totalCandidates = userList.filter((u: any) => u.role === 'CANDIDATE').length;
         }
         if (incidentsRes.status === 'fulfilled') {
           const d = incidentsRes.value.data?.data || incidentsRes.value.data || [];
@@ -90,7 +93,7 @@ export default function DashboardPage() {
           try {
             const tenantsRes = await tenantApi.list();
             const d = tenantsRes.data?.data || tenantsRes.data;
-            totalTenants = Array.isArray(d) ? d.length : d?.total || 0;
+            totalTenants = Array.isArray(d) ? d.length : (d?.meta?.total ?? d?.total ?? d?.data?.length ?? 0);
           } catch { /* ignore */ }
         }
 
@@ -98,6 +101,7 @@ export default function DashboardPage() {
           totalExams: examData.length,
           totalQuestions,
           totalUsers,
+          totalCandidates,
           totalTenants,
           pendingIncidents,
           averageScore,
@@ -111,7 +115,7 @@ export default function DashboardPage() {
     };
 
     loadDashboard();
-  }, [currentRole, user?.id, user?.tenantId]);
+  }, [currentRole, userId, tenantId]);
 
   const formatDate = (dateStr: string) => {
     try {

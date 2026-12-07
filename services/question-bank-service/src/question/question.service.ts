@@ -105,25 +105,6 @@ export class QuestionService {
       this.prisma.question.count({ where }),
     ]);
 
-    if (total === 0 && where.tenantId) {
-      const fallbackWhere = { ...where };
-      delete fallbackWhere.tenantId;
-      [questions, total] = await Promise.all([
-        this.prisma.question.findMany({
-          where: fallbackWhere,
-          skip: (page - 1) * limit,
-          take: limit,
-          include: {
-            options: { orderBy: { order: 'asc' } },
-            tags: true,
-            category: true,
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
-        this.prisma.question.count({ where: fallbackWhere }),
-      ]);
-    }
-
     this.logger.log(`findAll query completed, returning ${questions.length} questions out of ${total}`);
     return successResponse(createPaginatedResponse(questions, total, page, limit));
   }

@@ -10,6 +10,10 @@ import {
 import { Server, Socket } from 'socket.io';
 import { PrismaService } from '../prisma/prisma.service';
 import { Injectable, Logger } from '@nestjs/common';
+import * as jwt from 'jsonwebtoken';
+import { generateId } from '@xe-recruiters/shared-utils';
+
+const PROCTOR_ROLES = ['PROCTOR', 'TEACHER', 'TENANT_ADMIN', 'PLATFORM_ADMIN'];
 
 @WebSocketGateway({
   cors: {
@@ -22,10 +26,58 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
   server: Server;
 
   private readonly logger = new Logger(ProctoringGateway.name);
+  private readonly assignmentCache = new Map<string, { id: string; examId: string; expiresAt: number }>();
 
   constructor(private readonly prisma: PrismaService) { }
 
+  private async resolveAssignmentMeta(assignmentId: string, examId?: string): Promise<{ id: string; examId: string } | null> {
+    const cacheKey = `${assignmentId}:${examId || ''}`;
+    const cached = this.assignmentCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { id: cached.id, examId: cached.examId };
+    }
+
+    let assignment: { id: string; examId: string } | null = null;
+    if (assignmentId && assignmentId.length === 24) {
+      try {
+        assignment = await this.prisma.examAssignment.findUnique({
+          where: { id: assignmentId },
+          select: { id: true, examId: true },
+        });
+      } catch (e) { }
+    }
+
+    if (!assignment && (examId || assignmentId)) {
+      try {
+        assignment = await this.prisma.examAssignment.findFirst({
+          where: { examId: examId || assignmentId },
+          select: { id: true, examId: true },
+        });
+      } catch (e) { }
+    }
+
+    if (assignment) {
+      this.assignmentCache.set(cacheKey, { ...assignment, expiresAt: Date.now() + 60_000 });
+    }
+    return assignment;
+  }
+
   handleConnection(client: Socket) {
+    const rawToken =
+      (client.handshake.auth?.token as string | undefined) ||
+      (typeof client.handshake.headers?.authorization === 'string'
+        ? client.handshake.headers.authorization.split(' ')[1]
+        : undefined);
+    if (rawToken) {
+      try {
+        client.data.user = jwt.verify(
+          rawToken,
+          process.env.JWT_SECRET || 'xe-recruiters-jwt-secret-change-in-production-2024',
+        );
+      } catch {
+        this.logger.warn(`Invalid socket auth token from ${client.id}`);
+      }
+    }
     this.logger.log(`Client connected: ${client.id}`);
   }
 
@@ -41,22 +93,31 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     const { assignmentId, role } = data;
     if (!assignmentId) return { event: 'error', data: 'Missing assignmentId' };
 
+    if (role === 'proctor') {
+      const userRole = client.data?.user?.role;
+      if (!userRole || !PROCTOR_ROLES.includes(userRole)) {
+        this.logger.warn(`Unauthorized proctor-console join attempt from ${client.id} (role=${userRole || 'none'})`);
+        return { event: 'error', data: 'Forbidden: Proctor role required' };
+      }
+      await client.join('proctor-console');
+      this.logger.log(`Socket ${client.id} joined proctor-console`);
+      return { event: 'joined', data: { assignmentId, role } };
+    }
+
     await client.join(assignmentId);
     this.logger.log(`Socket ${client.id} joined room ${assignmentId} as ${role}`);
 
-    if (role === 'candidate') {
+    if (role === 'candidate' && assignmentId.length === 24) {
       try {
         await this.prisma.examAssignment.updateMany({
           where: {
-            OR: [
-              { id: assignmentId.length === 24 ? assignmentId : undefined },
-              { examId: assignmentId.length === 24 ? assignmentId : undefined },
-            ].filter(Boolean) as any,
+            id: assignmentId,
+            status: { not: 'SUBMITTED' },
+            sessionStatus: { not: 'TERMINATED' },
           },
           data: {
             sessionStatus: 'ACTIVE',
             status: 'IN_PROGRESS',
-            startedAt: new Date(),
           },
         });
       } catch (e) { }
@@ -149,7 +210,7 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
         try {
           assignment = await this.prisma.examAssignment.create({
             data: {
-              id: (assignmentId && assignmentId.length === 24) ? assignmentId : 'inst_' + Date.now(),
+              id: (assignmentId && assignmentId.length === 24) ? assignmentId : generateId(),
               examId: targetExam.id,
               candidateId: 'candidate_id',
               tenantId: targetExam.tenantId,
@@ -163,10 +224,18 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
           });
         } catch (e) {
           try {
-            assignment = await this.prisma.examAssignment.findFirst();
+            assignment = await this.prisma.examAssignment.findFirst({ include: { exam: true } });
           } catch (err) { }
         }
       }
+    }
+
+    if (assignment && (assignment.sessionStatus === 'TERMINATED' || assignment.status === 'SUBMITTED')) {
+      return { success: false, error: 'Session already ended' };
+    }
+
+    if (assignment?.exam?.proctoringMode === 'NO_PROCTORING') {
+      return { success: true, ignored: true };
     }
 
     const realAssignmentId = assignment ? assignment.id : assignmentId;
@@ -197,14 +266,32 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     if (flagType === 'TAB_SWITCH') decrement = 15;
 
     const newTrustScore = Math.max(0, currentTrustScore - decrement);
+    const warningLimit = assignment?.exam?.sensitivityWarningLimit ?? 50;
+    const terminationLimit = assignment?.exam?.sensitivityTerminationLimit ?? 30;
+    const shouldAutoTerminate = Boolean(assignment?.exam?.autoTerminateOnTrustLimit) && newTrustScore <= terminationLimit;
 
     if (assignment) {
       try {
+        const nextStatus = shouldAutoTerminate
+          ? 'TERMINATED'
+          : newTrustScore < terminationLimit
+            ? 'FLAGGED'
+            : newTrustScore < warningLimit
+              ? 'WARNED'
+              : assignment.sessionStatus;
+
         await this.prisma.examAssignment.update({
           where: { id: assignment.id },
           data: {
             trustScore: newTrustScore,
-            ...(newTrustScore < 70 ? { sessionStatus: 'FLAGGED' } : {}),
+            sessionStatus: nextStatus,
+            ...(shouldAutoTerminate
+              ? {
+                status: 'SUBMITTED',
+                submittedAt: new Date(),
+                terminationReason: `Auto-terminated: Trust score dropped to ${newTrustScore}%`,
+              }
+              : {}),
           },
         });
       } catch (e) { }
@@ -222,6 +309,7 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
       screenshot,
       timestamp: incident?.timestamp ? new Date(incident.timestamp).toISOString() : new Date().toISOString(),
       trustScore: newTrustScore,
+      autoTerminated: shouldAutoTerminate,
       candidateId: assignment?.candidateId || 'candidate_id',
     };
 
@@ -229,10 +317,10 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     this.server.to(`exam-${realExamId}`).emit('incident-flagged', payload);
     this.server.to(realAssignmentId).emit('incident-flagged', payload);
     this.server.to(assignmentId).emit('incident-flagged', payload);
-    this.server.emit('incident-flagged', payload); // Broadcast globally to proctor console
+    this.server.to('proctor-console').emit('incident-flagged', payload);
 
-    this.server.to(realAssignmentId).emit('trust-score-updated', { trustScore: newTrustScore });
-    this.server.to(assignmentId).emit('trust-score-updated', { trustScore: newTrustScore });
+    this.server.to(realAssignmentId).emit('trust-score-updated', { trustScore: newTrustScore, assignmentId: realAssignmentId });
+    this.server.to(assignmentId).emit('trust-score-updated', { trustScore: newTrustScore, assignmentId: realAssignmentId });
 
     // Send AI alert message to Proctor Dashboard
     const proctorAlertPayload = {
@@ -249,13 +337,23 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     };
     this.server.to(`exam-${realExamId}`).emit('ai-proctor-alert', proctorAlertPayload);
     this.server.to(realAssignmentId).emit('ai-proctor-alert', proctorAlertPayload);
-    this.server.emit('ai-proctor-alert', proctorAlertPayload);
+    this.server.to('proctor-console').emit('ai-proctor-alert', proctorAlertPayload);
 
     this.logger.log(`Incident reported for assignment ${realAssignmentId}: ${flagType} (${severity})`);
 
-    // Send gentle non-terminating warning to candidate to stay focused
-    if (newTrustScore <= 60) {
+    if (shouldAutoTerminate) {
+      const termPayload = {
+        reason: `Trust score dropped below ${terminationLimit}% (${flagType})`,
+        timestamp: new Date().toISOString(),
+        manual: false,
+        assignmentId: realAssignmentId,
+      };
+      this.server.to(realAssignmentId).emit('force-terminate', termPayload);
+      this.server.to(assignmentId).emit('force-terminate', termPayload);
+    } else if (newTrustScore <= warningLimit) {
+      // Send gentle non-terminating warning to candidate to stay focused
       this.server.to(realAssignmentId).emit('receive-warning', {
+        assignmentId: realAssignmentId,
         message: `Security Notice: AI proctor flagged suspicious activity (${flagType}). Please stay focused on your assessment.`,
       });
     }
@@ -270,22 +368,7 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     const { assignmentId, screenshot, candidateName, examId } = data;
     if (!assignmentId || !screenshot) return { success: false };
 
-    let assignment = null;
-    if (assignmentId && assignmentId.length === 24) {
-      try {
-        assignment = await this.prisma.examAssignment.findUnique({
-          where: { id: assignmentId },
-        });
-      } catch (e) { }
-    }
-
-    if (!assignment && (examId || assignmentId)) {
-      try {
-        assignment = await this.prisma.examAssignment.findFirst({
-          where: { examId: examId || assignmentId },
-        });
-      } catch (e) { }
-    }
+    const assignment = await this.resolveAssignmentMeta(assignmentId, examId);
 
     const payload = {
       assignmentId: assignment ? assignment.id : assignmentId,
@@ -300,7 +383,7 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
       this.server.to(assignment.id).emit('candidate-video-frame', payload);
     }
     this.server.to(assignmentId).emit('candidate-video-frame', payload);
-    this.server.emit('candidate-video-frame', payload); // Broadcast globally for proctor board
+    this.server.to('proctor-console').emit('candidate-video-frame', payload);
 
     return { success: true };
   }
@@ -312,22 +395,7 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     const { assignmentId, screenScreenshot, candidateName, examId } = data;
     if (!assignmentId || !screenScreenshot) return { success: false };
 
-    let assignment = null;
-    if (assignmentId && assignmentId.length === 24) {
-      try {
-        assignment = await this.prisma.examAssignment.findUnique({
-          where: { id: assignmentId },
-        });
-      } catch (e) { }
-    }
-
-    if (!assignment && (examId || assignmentId)) {
-      try {
-        assignment = await this.prisma.examAssignment.findFirst({
-          where: { examId: examId || assignmentId },
-        });
-      } catch (e) { }
-    }
+    const assignment = await this.resolveAssignmentMeta(assignmentId, examId);
 
     const payload = {
       assignmentId: assignment ? assignment.id : assignmentId,
@@ -342,7 +410,7 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
       this.server.to(assignment.id).emit('candidate-screen-frame', payload);
     }
     this.server.to(assignmentId).emit('candidate-screen-frame', payload);
-    this.server.emit('candidate-screen-frame', payload); // Broadcast globally for proctor console
+    this.server.to('proctor-console').emit('candidate-screen-frame', payload);
 
     return { success: true };
   }
@@ -354,9 +422,14 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     const { assignmentId, questionsAnswered, totalQuestions } = data;
     if (!assignmentId) return { success: false };
 
-    const assignment = await this.prisma.examAssignment.findUnique({
-      where: { id: assignmentId },
-    });
+    let assignment = null;
+    if (assignmentId.length === 24) {
+      try {
+        assignment = await this.prisma.examAssignment.findUnique({
+          where: { id: assignmentId },
+        });
+      } catch (e) { }
+    }
 
     if (assignment) {
       const payload = {
@@ -365,7 +438,7 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
         totalQuestions,
       };
       this.server.to(`exam-${assignment.examId}`).emit('candidate-progress', payload);
-      this.server.emit('candidate-progress', payload);
+      this.server.to('proctor-console').emit('candidate-progress', payload);
     }
 
     return { success: true };
@@ -374,7 +447,12 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
   @SubscribeMessage('send-warning')
   async handleSendWarning(
     @MessageBody() data: { assignmentId: string; message: string },
+    @ConnectedSocket() client: Socket,
   ) {
+    const userRole = client.data?.user?.role;
+    if (!userRole || !PROCTOR_ROLES.includes(userRole)) {
+      return { success: false, error: 'Forbidden: Proctor role required' };
+    }
     const { assignmentId, message } = data;
 
     let assignment = null;
@@ -413,7 +491,6 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     if (candidateId) {
       this.server.to(candidateId).emit('receive-warning', payload);
     }
-    this.server.emit('receive-warning', payload); // Global fallback so candidate definitely receives warning modal
 
     this.logger.log(`Proctor warning sent to candidate ${targetId}: ${message}`);
     return { success: true };
@@ -422,7 +499,12 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
   @SubscribeMessage('terminate-candidate')
   async handleTerminateCandidate(
     @MessageBody() data: { assignmentId: string; reason: string },
+    @ConnectedSocket() client: Socket,
   ) {
+    const userRole = client.data?.user?.role;
+    if (!userRole || !PROCTOR_ROLES.includes(userRole)) {
+      return { success: false, error: 'Forbidden: Proctor role required' };
+    }
     const { assignmentId, reason } = data;
 
     let assignment = null;
@@ -470,7 +552,7 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     const candidateId = assignment ? assignment.candidateId : null;
     const payload = { reason, timestamp: new Date().toISOString(), manual: true, assignmentId: targetId };
 
-    // Broadcast force-terminate to all possible rooms the candidate socket joined
+    // Broadcast force-terminate to all possible rooms the target candidate socket joined
     this.server.to(targetId).emit('force-terminate', payload);
     if (assignmentId && assignmentId !== targetId) {
       this.server.to(assignmentId).emit('force-terminate', payload);
@@ -482,7 +564,6 @@ export class ProctoringGateway implements OnGatewayConnection, OnGatewayDisconne
     if (candidateId) {
       this.server.to(candidateId).emit('force-terminate', payload);
     }
-    this.server.emit('force-terminate', payload); // Global fallback so candidate definitely receives termination signal
 
     this.logger.log(`Proctor manual termination sent to candidate ${targetId}`);
     return { success: true };

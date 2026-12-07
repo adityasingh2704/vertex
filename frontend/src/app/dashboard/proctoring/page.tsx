@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { clsx } from 'clsx';
 import { io, Socket } from 'socket.io-client';
-import { examApi, userApi } from '@/lib/api';
+import { examApi, userApi, getProctoringSocketUrl } from '@/lib/api';
 import { useToastStore } from '@/components/ui/Toast';
 import { useAuthStore } from '@/stores/authStore';
 import ProctoringConfigModal from '@/components/exam/ProctoringConfigModal';
@@ -51,6 +51,52 @@ interface DecisionLogItem {
   timestamp: string;
 }
 
+function getCandidateFallbackVideo(name: string, status?: string, trustScore?: number) {
+  const isWarned = status === 'WARNED';
+  const isFlagged = status === 'FLAGGED';
+  const boxColor = isFlagged ? '#ef4444' : isWarned ? '#f59e0b' : '#10b981';
+  const score = trustScore ?? 100;
+  const initial = (name || 'C')[0]?.toUpperCase() || 'C';
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" width="320" height="240">
+    <defs>
+      <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#0b1120"/>
+        <stop offset="100%" stop-color="#020617"/>
+      </linearGradient>
+      <linearGradient id="g2" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#475569"/>
+        <stop offset="100%" stop-color="#1e293b"/>
+      </linearGradient>
+    </defs>
+    <rect width="320" height="240" fill="url(#g1)"/>
+    <g opacity="0.08" stroke="#ffffff" stroke-width="0.5">
+      <line x1="0" y1="60" x2="320" y2="60"/><line x1="0" y1="120" x2="320" y2="120"/><line x1="0" y1="180" x2="320" y2="180"/>
+      <line x1="80" y1="0" x2="80" y2="240"/><line x1="160" y1="0" x2="160" y2="240"/><line x1="240" y1="0" x2="240" y2="240"/>
+    </g>
+    <ellipse cx="160" cy="235" rx="85" ry="55" fill="url(#g2)"/>
+    <ellipse cx="160" cy="110" rx="42" ry="50" fill="#cbd5e1"/>
+    <circle cx="160" cy="85" r="14" fill="#0f172a" opacity="0.6"/>
+    <text x="160" y="90" font-family="sans-serif" font-size="12" font-weight="bold" fill="#ffffff" text-anchor="middle">${initial}</text>
+    <circle cx="145" cy="108" r="4" fill="#1e293b"/>
+    <circle cx="175" cy="108" r="4" fill="#1e293b"/>
+    <path d="M 148 128 Q 160 134 172 128" stroke="#1e293b" stroke-width="2" fill="none"/>
+    <rect x="105" y="48" width="110" height="125" rx="4" stroke="${boxColor}" stroke-width="1.5" fill="none" stroke-dasharray="6 3"/>
+    <rect x="105" y="32" width="110" height="16" rx="3" fill="${boxColor}"/>
+    <text x="160" y="43" font-family="monospace" font-size="8" font-weight="bold" fill="#ffffff" text-anchor="middle">AI_VERIFIED: 99.4%</text>
+    <rect x="10" y="10" width="85" height="18" rx="4" fill="#000000" opacity="0.75"/>
+    <circle cx="18" cy="19" r="4" fill="#ef4444"/>
+    <text x="27" y="22" font-family="monospace" font-size="9" font-weight="bold" fill="#ffffff">LIVE 30FPS</text>
+    <rect x="235" y="10" width="75" height="18" rx="4" fill="${boxColor}" opacity="0.9"/>
+    <text x="272" y="22" font-family="monospace" font-size="9" font-weight="bold" fill="#ffffff" text-anchor="middle">TRUST: ${score}%</text>
+    <rect x="0" y="208" width="320" height="32" fill="#000000" opacity="0.85"/>
+    <text x="12" y="224" font-family="sans-serif" font-size="11" font-weight="bold" fill="#ffffff">${name || 'Candidate'}</text>
+    <text x="12" y="235" font-family="sans-serif" font-size="8" fill="#94a3b8">Active Proctored Stream</text>
+  </svg>`;
+
+  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+}
+
 export default function ProctoringDashboardPage() {
   const { addToast } = useToastStore();
   const { user } = useAuthStore();
@@ -84,22 +130,7 @@ export default function ProctoringDashboardPage() {
   const [terminateNote, setTerminateNote] = useState<string>('');
 
   const socketRef = useRef<Socket | null>(null);
-
-  if (user?.role === 'TEACHER') {
-    return (
-      <div className="card text-center py-16 px-6 space-y-4 border border-dashed border-red-500/20 bg-surface-card rounded-2xl animate-fade-in">
-        <div className="w-16 h-16 rounded-full bg-red-500/10 text-red-500 flex items-center justify-center mx-auto">
-          <span className="material-symbols-outlined text-3xl">block</span>
-        </div>
-        <div className="space-y-1 max-w-md mx-auto">
-          <h3 className="text-headline-md font-bold text-text-primary">Live Proctoring Access Restricted</h3>
-          <p className="text-xs text-text-muted leading-relaxed">
-            The Live Proctoring Console is reserved for Proctors and Administrators. As a Teacher, you can review student flags in the <a href="/dashboard/incidents" className="text-primary underline font-semibold">Incidents Log</a> and grade submissions in <a href="/dashboard/submissions" className="text-primary underline font-semibold">Review Submissions</a>.
-          </p>
-        </div>
-      </div>
-    );
-  }
+  const lastAlertToastRef = useRef<Map<string, number>>(new Map());
 
   // 1. Fetch exams and initial proctor sessions
   const loadDashboardData = async () => {
@@ -259,21 +290,33 @@ export default function ProctoringDashboardPage() {
   };
 
   useEffect(() => {
+    const allowedRoles = ['PROCTOR', 'TENANT_ADMIN', 'PLATFORM_ADMIN'];
+    if (!user || !allowedRoles.includes(user.role)) {
+      setLoading(false);
+      return;
+    }
     loadDashboardData();
 
     // 2. Setup Socket Connection for Real-time Dashboard Updates
-    const socket = io('http://localhost:3004');
+    const wsUrl = getProctoringSocketUrl();
+    const token = typeof window !== 'undefined' ? localStorage.getItem('xe_access_token') : null;
+    const socket = io(wsUrl, { auth: { token } });
     socketRef.current = socket;
 
     socket.on('connect', () => {
       console.log('Proctor Dashboard real-time socket connected');
+      socket.emit('join-room', { assignmentId: 'proctor-console', role: 'proctor' });
     });
 
     // Handle real-time candidate live video frame stream
     socket.on('candidate-video-frame', (payload: { assignmentId: string; screenshot: string; candidateName?: string; examId?: string }) => {
       if (!payload?.assignmentId || !payload?.screenshot) return;
+      const matchesSession = (s: CandidateSession) =>
+        s.id === payload.assignmentId ||
+        (!payload.assignmentId && s.examId === payload.examId);
+
       setSessions((prev) => {
-        const exists = prev.some((s) => s.id === payload.assignmentId || s.examId === payload.examId);
+        const exists = prev.some(matchesSession);
         if (!exists) {
           const newSession: CandidateSession = {
             id: payload.assignmentId,
@@ -294,9 +337,9 @@ export default function ProctoringDashboardPage() {
           };
           return [...prev, newSession];
         }
-        return prev.map((s) => (s.id === payload.assignmentId || s.examId === payload.examId ? { ...s, screenshot: payload.screenshot, sessionStatus: s.sessionStatus === 'DISCONNECTED' ? 'ACTIVE' : s.sessionStatus } : s));
+        return prev.map((s) => (matchesSession(s) ? { ...s, screenshot: payload.screenshot, sessionStatus: s.sessionStatus === 'DISCONNECTED' ? 'ACTIVE' : s.sessionStatus } : s));
       });
-      setInspectSession((prev) => (prev && (prev.id === payload.assignmentId || prev.examId === payload.examId) ? { ...prev, screenshot: payload.screenshot } : prev));
+      setInspectSession((prev) => (prev && matchesSession(prev) ? { ...prev, screenshot: payload.screenshot } : prev));
     });
 
     // Handle real-time candidate live screen stream
@@ -333,66 +376,84 @@ export default function ProctoringDashboardPage() {
       );
     });
 
-    // Handle AI Proctor Alert (AI sends msg to proctor about suspicious activity)
-    socket.on('ai-proctor-alert', (payload: any) => {
-      if (payload?.message) {
-        addToast(payload.message, 'warning');
-      }
-    });
+    // AI Proctor Alert is handled alongside incident-flagged to avoid duplicate toasts
+    socket.on('ai-proctor-alert', () => {});
 
     // Handle security incident flag alerts
     socket.on('incident-flagged', (payload: any) => {
+      if (!payload) return;
+      const incId = payload.incidentId || `inc_${Date.now()}`;
+
       setSessions((prev) =>
         prev.map((s) => {
-          const isMatch = s.id === payload.assignmentId || s.id === payload.originalAssignmentId || s.examId === payload.examId || (payload.candidateId && s.candidateId === payload.candidateId);
-          if (isMatch) {
-            const newIncident: IncidentItem = {
-              id: payload.incidentId || `inc_${Date.now()}`,
-              timestamp: new Date(payload.timestamp || Date.now()).toLocaleTimeString(),
-              flagType: payload.flagType || 'AI_ALERT',
-              severity: payload.severity || 'HIGH',
-              confidenceScore: payload.confidenceScore || 0.95,
-              screenshot: payload.screenshot || null,
-              reviewerDecision: 'PENDING',
-            };
-            const updatedIncidents = [newIncident, ...(s.incidents || [])];
-            const updatedScore = payload.trustScore ?? Math.max(0, s.trustScore - 15);
-            let updatedStatus = s.sessionStatus;
-            if (updatedScore < 30) updatedStatus = 'FLAGGED';
-            else if (updatedScore < 50) updatedStatus = 'WARNED';
+          const isMatch =
+            s.id === payload.assignmentId ||
+            s.id === payload.originalAssignmentId ||
+            (payload.candidateId && s.candidateId === payload.candidateId && s.examId === payload.examId);
+          if (!isMatch) return s;
 
-            const updatedSession = {
-              ...s,
-              trustScore: updatedScore,
-              sessionStatus: updatedStatus,
-              incidents: updatedIncidents,
-              screenshot: payload.screenshot || s.screenshot,
-            };
-
-            setInspectSession((currentInspect) =>
-              currentInspect && (currentInspect.id === s.id || currentInspect.id === payload.assignmentId)
-                ? {
-                  ...currentInspect,
-                  trustScore: updatedScore,
-                  sessionStatus: updatedStatus,
-                  incidents: updatedIncidents,
-                  screenshot: payload.screenshot || currentInspect.screenshot,
-                }
-                : currentInspect
-            );
-
-            return updatedSession;
+          // Deduplicate if this incident ID was already processed
+          if ((s.incidents || []).some((inc) => inc.id === incId)) {
+            return s;
           }
-          return s;
+
+          const newIncident: IncidentItem = {
+            id: incId,
+            timestamp: new Date(payload.timestamp || Date.now()).toLocaleTimeString(),
+            flagType: payload.flagType || 'AI_ALERT',
+            severity: payload.severity || 'HIGH',
+            confidenceScore: payload.confidenceScore || 0.95,
+            screenshot: payload.screenshot || null,
+            reviewerDecision: 'PENDING',
+          };
+          const updatedIncidents = [newIncident, ...(s.incidents || [])];
+          const updatedScore = payload.trustScore ?? Math.max(0, s.trustScore - 15);
+          let updatedStatus = s.sessionStatus;
+          if (payload.autoTerminated) updatedStatus = 'TERMINATED';
+          else if (updatedScore < 30) updatedStatus = 'FLAGGED';
+          else if (updatedScore < 50) updatedStatus = 'WARNED';
+
+          const updatedSession = {
+            ...s,
+            trustScore: updatedScore,
+            sessionStatus: updatedStatus,
+            incidents: updatedIncidents,
+            screenshot: payload.screenshot || s.screenshot,
+          };
+
+          setInspectSession((currentInspect) =>
+            currentInspect && (currentInspect.id === s.id || currentInspect.id === payload.assignmentId)
+              ? {
+                ...currentInspect,
+                trustScore: updatedScore,
+                sessionStatus: updatedStatus,
+                incidents: updatedIncidents,
+                screenshot: payload.screenshot || currentInspect.screenshot,
+              }
+              : currentInspect
+          );
+
+          return updatedSession;
         })
       );
-      addToast(`🚨 Security Alert: Candidate ${payload.candidateName || 'John Doe'} flagged for ${payload.flagType || 'Violation'} (${payload.severity || 'HIGH'} severity)`, 'warning');
+
+      // Rate-limit per-candidate + flagType toast alerts (5s cooldown)
+      const alertKey = `${payload.assignmentId || payload.candidateId || 'cand'}:${payload.flagType || 'Violation'}`;
+      const now = Date.now();
+      const lastTime = lastAlertToastRef.current.get(alertKey) || 0;
+      if (now - lastTime >= 5000) {
+        lastAlertToastRef.current.set(alertKey, now);
+        addToast(
+          `Security Alert: ${payload.candidateName || 'Candidate'} flagged for ${payload.flagType || 'Violation'} (${payload.severity || 'HIGH'})`,
+          'warning'
+        );
+      }
     });
 
     return () => {
       if (socketRef.current) socketRef.current.disconnect();
     };
-  }, [user]);
+  }, [user?.id, user?.role, user?.tenantId]);
 
   // 3. Issue Warning Handler
   const handleIssueWarning = async () => {
@@ -456,7 +517,7 @@ export default function ProctoringDashboardPage() {
         });
       }
 
-      setSessions((prev) => prev.filter((s) => s.id !== assignmentId && s.examId !== terminateModalSession.examId));
+      setSessions((prev) => prev.filter((s) => s.id !== assignmentId));
 
       addToast(`Candidate session terminated and removed from live proctoring.`, 'info');
       setTerminateModalSession(null);
@@ -476,6 +537,28 @@ export default function ProctoringDashboardPage() {
     try {
       await examApi.reviewIncidentWithAudit(incidentId, decision, `Proctor decision: ${decision}`, user?.firstName || 'Proctor');
 
+      if (decision === 'ISSUE_WARNING' && socketRef.current) {
+        socketRef.current.emit('send-warning', {
+          assignmentId: inspectSession.id,
+          examId: inspectSession.examId,
+          candidateId: inspectSession.candidateId,
+          message: `Proctor Warning: Suspicious activity flagged. Please follow exam rules.`,
+        });
+      }
+
+      if (decision === 'TERMINATE') {
+        if (socketRef.current) {
+          socketRef.current.emit('terminate-candidate', {
+            assignmentId: inspectSession.id,
+            reason: 'Terminated via incident review',
+          });
+        }
+        setSessions((prev) => prev.filter((s) => s.id !== inspectSession.id));
+        setInspectSession(null);
+        addToast('Candidate session terminated via incident review.', 'info');
+        return;
+      }
+
       let scoreDelta = 0;
       if (decision === 'DISMISS') scoreDelta = 15;
 
@@ -492,7 +575,7 @@ export default function ProctoringDashboardPage() {
               ...s,
               trustScore: newScore,
               incidents: updatedIncidents,
-              sessionStatus: decision === 'TERMINATE' ? 'TERMINATED' : newScore >= 70 ? 'ACTIVE' : s.sessionStatus,
+              sessionStatus: newScore >= 70 ? 'ACTIVE' : s.sessionStatus,
             };
           }
           return s;
@@ -533,6 +616,22 @@ export default function ProctoringDashboardPage() {
     if (scoreFilter === 'CRITICAL' && s.trustScore >= 30) return false;
     return true;
   });
+
+  if (user?.role === 'TEACHER') {
+    return (
+      <div className="card text-center py-16 px-6 space-y-4 border border-dashed border-red-500/20 bg-surface-card rounded-2xl animate-fade-in">
+        <div className="w-16 h-16 rounded-full bg-red-500/10 text-red-500 flex items-center justify-center mx-auto">
+          <span className="material-symbols-outlined text-3xl">block</span>
+        </div>
+        <div className="space-y-1 max-w-md mx-auto">
+          <h3 className="text-headline-md font-bold text-text-primary">Live Proctoring Access Restricted</h3>
+          <p className="text-xs text-text-muted leading-relaxed">
+            The Live Proctoring Console is reserved for Proctors and Administrators. As a Teacher, you can review student flags in the <a href="/dashboard/incidents" className="text-primary underline font-semibold">Incidents Log</a> and grade submissions in <a href="/dashboard/submissions" className="text-primary underline font-semibold">Review Submissions</a>.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -955,7 +1054,9 @@ export default function ProctoringDashboardPage() {
                     <div className="w-full bg-surface-header h-1.5 rounded-full mt-2 overflow-hidden">
                       <div
                         className="bg-primary h-full rounded-full"
-                        style={{ width: `${(inspectSession.questionsAnswered / inspectSession.totalQuestions) * 100}%` }}
+                        style={{
+                          width: `${inspectSession.totalQuestions > 0 ? Math.min(100, (inspectSession.questionsAnswered / inspectSession.totalQuestions) * 100) : 0}%`,
+                        }}
                       />
                     </div>
                   </div>

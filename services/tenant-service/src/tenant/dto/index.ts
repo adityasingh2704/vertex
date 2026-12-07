@@ -13,22 +13,31 @@ export class CreateTenantDto {
   @IsNotEmpty()
   slug: string;
 
-  @ApiProperty({ example: 'admin@acme-university.edu' })
+  @ApiPropertyOptional({ example: 'admin@acme-university.edu' })
+  @IsOptional()
   @IsEmail()
-  adminEmail: string;
+  adminEmail?: string;
 
-  @ApiProperty({ example: 'John' })
+  @ApiPropertyOptional({ example: 'John' })
+  @IsOptional()
   @IsString()
-  adminFirstName: string;
+  adminFirstName?: string;
 
-  @ApiProperty({ example: 'Smith' })
+  @ApiPropertyOptional({ example: 'Smith' })
+  @IsOptional()
   @IsString()
-  adminLastName: string;
+  adminLastName?: string;
 
   @ApiPropertyOptional({ example: 'enterprise' })
   @IsOptional()
   @IsString()
   plan?: string;
+
+  @ApiPropertyOptional({ example: 500 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  maxSeats?: number;
 }
 
 export class UpdateTenantDto {
@@ -36,6 +45,16 @@ export class UpdateTenantDto {
   @IsOptional()
   @IsString()
   name?: string;
+
+  @ApiPropertyOptional({ example: 'acme-university' })
+  @IsOptional()
+  @IsString()
+  slug?: string;
+
+  @ApiPropertyOptional({ example: 'enterprise' })
+  @IsOptional()
+  @IsString()
+  plan?: string;
 
   @ApiPropertyOptional({ enum: TenantStatus })
   @IsOptional()
