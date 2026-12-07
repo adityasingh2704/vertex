@@ -371,6 +371,81 @@ export class CodeExecutionService {
     return { exe: name };
   }
 
+  private async wandboxExecute(
+    source_code: string,
+    languageId: number,
+    stdin: string,
+  ): Promise<SubmissionResult> {
+    const compilerMap: Record<number, { compiler: string; options?: string }> = {
+      50: { compiler: 'gcc-head-c' },
+      54: { compiler: 'gcc-head', options: 'c++17,O2' },
+      15: { compiler: 'gcc-head', options: 'c++17,O2' },
+      53: { compiler: 'gcc-head', options: 'c++17,O2' },
+      105: { compiler: 'gcc-head', options: 'c++17,O2' },
+      60: { compiler: 'go-1.27.4' },
+      62: { compiler: 'openjdk-jdk-22+36' },
+      63: { compiler: 'nodejs-20.17.0' },
+      102: { compiler: 'nodejs-20.17.0' },
+      70: { compiler: 'cpython-head' },
+      71: { compiler: 'cpython-head' },
+      116: { compiler: 'cpython-head' },
+    };
+
+    const target = compilerMap[languageId] || { compiler: 'cpython-head' };
+    const code =
+      languageId === 62
+        ? source_code.replace(/\bpublic\s+class\s+/g, 'class ')
+        : source_code;
+
+    const startTime = Date.now();
+    try {
+      const { data } = await axios.post(
+        'https://wandbox.org/api/compile.json',
+        {
+          compiler: target.compiler,
+          code,
+          stdin: stdin || '',
+          ...(target.options ? { options: target.options } : {}),
+        },
+        { timeout: 25000, headers: { 'Content-Type': 'application/json' } },
+      );
+
+      const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
+      const hasCompileErr = Boolean(data.compiler_error && data.compiler_error.trim());
+      const exitCode = String(data.status ?? '0');
+
+      let status = { id: 3, description: 'Accepted' };
+      if (hasCompileErr) {
+        status = { id: 6, description: 'Compilation Error' };
+      } else if (exitCode !== '0') {
+        status = { id: 11, description: 'Runtime Error (NZEC)' };
+      }
+
+      return {
+        token: 'wandbox-token',
+        status,
+        stdout: data.program_output || null,
+        stderr: data.program_error || null,
+        compile_output: data.compiler_error || null,
+        message: hasCompileErr ? 'Compilation Error' : exitCode !== '0' ? 'Runtime Error' : null,
+        time: elapsed,
+        memory: 8192,
+      };
+    } catch (err: any) {
+      this.logger.error(`Wandbox execution failed: ${err.message}`);
+      return {
+        token: 'wandbox-token',
+        status: { id: 13, description: 'Internal Error' },
+        stdout: null,
+        stderr: `Code execution failed: ${err.message}`,
+        compile_output: null,
+        message: 'Internal Error',
+        time: ((Date.now() - startTime) / 1000).toFixed(2),
+        memory: 0,
+      };
+    }
+  }
+
   /**
    * Private helper to compile/execute code locally on the host machine.
    */
@@ -399,6 +474,11 @@ export class CodeExecutionService {
       } else {
         resolvedId = 71;
       }
+    }
+
+    // On cloud hosts (like Render Node containers) without native compilers, use Wandbox for non-JS languages
+    if (process.env.NODE_ENV === 'production' && resolvedId !== 63 && resolvedId !== 102) {
+      return this.wandboxExecute(source_code, resolvedId, stdin);
     }
 
     let compileBinDir: string | undefined;
