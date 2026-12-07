@@ -68,10 +68,24 @@ export class CodeExecutionService {
     this.logger.log(`Judge0 CE configured at ${baseURL}`);
   }
 
+  private hasConfiguredJudge0(): boolean {
+    const baseURL = process.env.JUDGE0_API_URL || '';
+    const rapidApiKey = process.env.JUDGE0_RAPIDAPI_KEY || '';
+    if (baseURL.includes('rapidapi.com')) {
+      return Boolean(rapidApiKey && rapidApiKey !== 'placeholder');
+    }
+    return Boolean(baseURL);
+  }
+
   /**
    * Submit code for execution and wait for the result.
    */
   async submitAndWait(dto: SubmissionRequest): Promise<SubmissionResult> {
+    if (!this.hasConfiguredJudge0()) {
+      this.logger.warn('Judge0 not configured; using localExecute fallback.');
+      return this.localExecute(dto.source_code, dto.language_id, dto.stdin || '');
+    }
+
     try {
       const response = await this.judge0.post('/submissions?base64_encoded=false&wait=true', {
         source_code: dto.source_code,
@@ -85,7 +99,7 @@ export class CodeExecutionService {
       this.logger.log(`Submission completed: status=${response.data.status?.description}`);
       return response.data;
     } catch (error: any) {
-      if (process.env.NODE_ENV === 'production') {
+      if (process.env.NODE_ENV === 'production' && this.hasConfiguredJudge0()) {
         this.logger.error(`Judge0 submission failed in production: ${error.message}`);
         throw new HttpException('Code execution service (Judge0) is unavailable', HttpStatus.SERVICE_UNAVAILABLE);
       }
@@ -98,6 +112,11 @@ export class CodeExecutionService {
    * Submit code asynchronously and return the token for polling.
    */
   async submitAsync(dto: SubmissionRequest): Promise<{ token: string }> {
+    if (!this.hasConfiguredJudge0()) {
+      this.logger.warn('Judge0 not configured; using local execution simulation.');
+      return { token: 'local-token' };
+    }
+
     try {
       const response = await this.judge0.post('/submissions?base64_encoded=false&wait=false', {
         source_code: dto.source_code,
@@ -111,7 +130,7 @@ export class CodeExecutionService {
       this.logger.log(`Submission queued: token=${response.data.token}`);
       return { token: response.data.token };
     } catch (error: any) {
-      if (process.env.NODE_ENV === 'production') {
+      if (process.env.NODE_ENV === 'production' && this.hasConfiguredJudge0()) {
         this.logger.error(`Judge0 async submission failed in production: ${error.message}`);
         throw new HttpException('Code execution service (Judge0) is unavailable', HttpStatus.SERVICE_UNAVAILABLE);
       }
@@ -151,6 +170,16 @@ export class CodeExecutionService {
    * Submit a batch of submissions and wait for all results.
    */
   async submitBatch(dto: BatchSubmissionRequest): Promise<SubmissionResult[]> {
+    if (!this.hasConfiguredJudge0()) {
+      this.logger.warn('Judge0 not configured; using sequential localExecute fallback.');
+      const results: SubmissionResult[] = [];
+      for (const sub of dto.submissions) {
+        const res = await this.localExecute(sub.source_code, sub.language_id, sub.stdin || '');
+        results.push(res);
+      }
+      return results;
+    }
+
     try {
       // Submit batch
       const response = await this.judge0.post('/submissions/batch?base64_encoded=false', {
@@ -194,7 +223,7 @@ export class CodeExecutionService {
       );
       return finalResult.data.submissions;
     } catch (error: any) {
-      if (process.env.NODE_ENV === 'production') {
+      if (process.env.NODE_ENV === 'production' && this.hasConfiguredJudge0()) {
         this.logger.error(`Judge0 batch submission failed in production: ${error.message}`);
         throw new HttpException('Code execution service (Judge0) is unavailable', HttpStatus.SERVICE_UNAVAILABLE);
       }
