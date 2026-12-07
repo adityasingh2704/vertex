@@ -30,6 +30,15 @@ export class ExamController {
     return this.examService.findAll(tenantId, parseInt(page) || 1, parseInt(limit) || 20, status, search, candidateId);
   }
 
+  @Get('assignments')
+  @ApiOperation({ summary: 'Get assignments for candidate or tenant' })
+  async getAssignments(
+    @Query('tenantId') tenantId?: string,
+    @Query('candidateId') candidateId?: string
+  ) {
+    return this.examService.getAllAssignments(tenantId, candidateId);
+  }
+
   @Get('assignments/all')
   @ApiOperation({ summary: 'Get all assignments for candidate or tenant' })
   async getAllAssignments(
