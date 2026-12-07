@@ -32,7 +32,6 @@ export default function OnboardingPage() {
     microphone: 'PENDING',
     screenShare: 'PENDING',
     browser: 'PENDING',
-    internetSpeed: 'PENDING',
   });
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -107,9 +106,6 @@ export default function OnboardingPage() {
     const isModern = userAgent.includes('chrome') || userAgent.includes('firefox') || userAgent.includes('safari');
     setChecks(prev => ({ ...prev, browser: isModern ? 'SUCCESS' : 'FAILED' }));
 
-    // Auto check internet connectivity & API reachability
-    verifyInternetSpeed();
-
     return () => {
       stopCamera();
     };
@@ -153,20 +149,6 @@ export default function OnboardingPage() {
     } catch (err) {
       setChecks(prev => ({ ...prev, screenShare: 'FAILED' }));
       setErrorMessage('Screen sharing permission is required to launch this proctored assessment.');
-    }
-  };
-
-  const verifyInternetSpeed = async () => {
-    setChecks(prev => ({ ...prev, internetSpeed: 'PENDING' }));
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setChecks(prev => ({ ...prev, internetSpeed: 'FAILED' }));
-      return;
-    }
-    try {
-      const res = await fetch('/api/v1/health', { cache: 'no-store' });
-      setChecks(prev => ({ ...prev, internetSpeed: res.ok ? 'SUCCESS' : 'FAILED' }));
-    } catch {
-      setChecks(prev => ({ ...prev, internetSpeed: navigator.onLine ? 'SUCCESS' : 'FAILED' }));
     }
   };
 
@@ -383,20 +365,6 @@ export default function OnboardingPage() {
                     <span className="material-symbols-outlined text-emerald">check_circle</span>
                   ) : (
                     <span className="material-symbols-outlined text-danger">cancel</span>
-                  )}
-                </div>
-
-                <div className="flex items-center justify-between p-4 border border-white/5 bg-white/5 rounded-xl">
-                  <div className="flex items-center gap-3">
-                    <span className="material-symbols-outlined text-text-secondary">wifi</span>
-                    <span className="text-sm font-semibold text-text-primary">Network Stability Check</span>
-                  </div>
-                  {checks.internetSpeed === 'SUCCESS' ? (
-                    <span className="material-symbols-outlined text-emerald">check_circle</span>
-                  ) : checks.internetSpeed === 'PENDING' ? (
-                    <span className="w-4 h-4 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />
-                  ) : (
-                    <button onClick={verifyInternetSpeed} className="text-xs font-bold text-primary underline">Check Speed</button>
                   )}
                 </div>
               </div>
